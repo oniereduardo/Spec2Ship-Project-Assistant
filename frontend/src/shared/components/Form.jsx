@@ -168,7 +168,7 @@ export function Btn({ primary, danger, loading = false, success = false, disable
     : primary
       ? { background: 'var(--acc)', color: 'var(--accfg)' }
       : danger
-        ? { border: '1px solid rgba(240,82,82,.45)', color: '#F05252' }
+        ? { border: '1px solid rgba(240,82,82,.45)', color: 'var(--bad)' }
         : { border: '1px solid var(--line)' }
   const hideLabel = loading || success
   const cls = [primary || success ? 'btnp' : 'hv', loading ? 'is-loading' : '', className].filter(Boolean).join(' ')

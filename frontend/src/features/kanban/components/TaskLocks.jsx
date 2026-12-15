@@ -57,7 +57,7 @@ export function ReservedFiles({ t, onOpenTask }) {
       </p>
       {clashes.length > 0 && (
         <div role="alert" style={{ display: 'flex', flexDirection: 'column', gap: 4, padding: '8px 10px', borderRadius: 7, border: '1px solid rgba(240,82,82,.4)', background: 'rgba(240,82,82,.08)', fontSize: 12 }}>
-          <span style={{ color: '#F05252', fontWeight: 500 }}>{L('También los reserva la tarea en curso de otro agente:', "Also reserved by another agent's task in progress:")}</span>
+          <span style={{ color: 'var(--bad)', fontWeight: 500 }}>{L('También los reserva la tarea en curso de otro agente:', "Also reserved by another agent's task in progress:")}</span>
           {clashes.map((c) => (
             <span key={`${c.path}|${c.task_id}`} className="mono" style={{ fontSize: 11.5 }}>
               {c.path} ·{' '}

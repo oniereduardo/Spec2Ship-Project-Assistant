@@ -2,9 +2,9 @@ import Icon from '@/shared/components/Icons'
 import { usePresence } from '@/shared/utils/motion'
 
 const TONES = {
-  info: { c: '#4C8DFF', bd: 'rgba(76,141,255,.35)', bg: 'rgba(76,141,255,.08)', icon: 'info' },
-  warn: { c: '#D29922', bd: 'rgba(210,153,34,.45)', bg: 'rgba(210,153,34,.08)', icon: 'info' },
-  ok: { c: '#2FB67C', bd: 'rgba(47,182,124,.4)', bg: 'rgba(47,182,124,.09)', icon: 'check' },
+  info: { c: 'var(--info)', bd: 'rgba(76,141,255,.35)', bg: 'rgba(76,141,255,.08)', icon: 'info' },
+  warn: { c: 'var(--warn)', bd: 'rgba(210,153,34,.45)', bg: 'rgba(210,153,34,.08)', icon: 'info' },
+  ok: { c: 'var(--ok)', bd: 'rgba(47,182,124,.4)', bg: 'rgba(47,182,124,.09)', icon: 'check' },
 }
 
 /**

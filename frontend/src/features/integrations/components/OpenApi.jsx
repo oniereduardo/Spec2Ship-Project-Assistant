@@ -128,7 +128,7 @@ export function OpenApiForm({ server, projects, agents = [], onClose }) {
           <div style={grid2}>
             {fields.map((k) => (
               <Field key={k} label={L(SECRET_LABELS[k], SECRET_LABELS[k].replace('Usuario', 'User').replace('Contraseña', 'Password'))}
-                hint={stored[k] && !clear.includes(k) ? <span>{L('guardado en el llavero', 'stored in the keychain')} · <button type="button" className="hv" onClick={() => setClear((c) => [...c, k])} style={{ color: '#F05252', fontSize: 11.5 }}>{L('quitar', 'remove')}</button></span> : clear.includes(k) ? L('se quitará al guardar', 'will be removed on save') : null}>
+                hint={stored[k] && !clear.includes(k) ? <span>{L('guardado en el llavero', 'stored in the keychain')} · <button type="button" className="hv" onClick={() => setClear((c) => [...c, k])} style={{ color: 'var(--bad)', fontSize: 11.5 }}>{L('quitar', 'remove')}</button></span> : clear.includes(k) ? L('se quitará al guardar', 'will be removed on save') : null}>
                 <input type={k === 'username' || k === 'client_id' ? 'text' : 'password'} autoComplete="off" className="mono" value={sec[k] ?? ''}
                   onChange={(e) => { setSec((o) => ({ ...o, [k]: e.target.value })); setClear((c) => c.filter((x) => x !== k)) }}
                   placeholder={stored[k] ? '••••••••  ' + L('(sin cambios)', '(unchanged)') : ''} style={inputStyle} />
@@ -223,11 +223,11 @@ export function OpenApiPanel({ server, go }) {
           </span>
         )}
       </div>
-      {err && <div style={{ fontSize: 12.5, color: '#F05252' }}>{err}</div>}
+      {err && <div style={{ fontSize: 12.5, color: 'var(--bad)' }}>{err}</div>}
       {done && (
         <div style={{ fontSize: 12.5, display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
           {done.created.length ? <>
-            <span style={{ color: '#2FB67C' }}>✓ {L('Tareas creadas:', 'Tasks created:')}</span>
+            <span style={{ color: 'var(--ok)' }}>✓ {L('Tareas creadas:', 'Tasks created:')}</span>
             {done.created.map((t) => <button key={t.id} type="button" className="hv mono" onClick={() => go?.('tasks', String(t.id))} style={{ fontSize: 11, padding: '2px 7px', borderRadius: 5, border: '1px solid var(--line)', color: 'var(--acc)' }} title={t.title}>{t.code} ↗</button>)}
             {done.artifact && <button type="button" className="hv" onClick={() => go?.('artifacts', `${server.project_id}/${done.artifact}`)} style={{ fontSize: 11.5, color: 'var(--acc)' }}>{L('Ver informe ↗', 'View report ↗')}</button>}
           </> : <span style={{ color: 'var(--muted)' }}>{L('No había endpoints pendientes.', 'There were no missing endpoints.')}</span>}

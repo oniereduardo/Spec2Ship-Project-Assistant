@@ -257,7 +257,7 @@ export default function Actions({ projects, project: globalProject = 'all', setP
                 {open === id && (
                   <div className="fade" style={{ padding: '0 16px 14px', display: 'flex', flexDirection: 'column', gap: 10 }}>
                     {isExt && (
-                      <label style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 10px', borderRadius: 7, border: '1px solid rgba(210,153,34,.4)', background: 'rgba(210,153,34,.08)', color: '#D29922', fontSize: 12, width: 'fit-content' }}>
+                      <label style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 10px', borderRadius: 7, border: '1px solid rgba(210,153,34,.4)', background: 'rgba(210,153,34,.08)', color: 'var(--warn)', fontSize: 12, width: 'fit-content' }}>
                         <input type="checkbox" checked={confirmExt} onChange={(e) => setConfirmExt(e.target.checked)} style={{ accentColor: '#D29922' }} />
                         {L('Confirmo: esta acción se conecta a un servicio externo', 'I confirm: this action connects to an external service')}
                       </label>
@@ -382,9 +382,9 @@ export default function Actions({ projects, project: globalProject = 'all', setP
                     <span style={{ width: 6, height: 6, borderRadius: '50%', background: scopeColor }} />{scopeLabel}
                   </span>
                   {act.subdir && <span className="mono" style={{ fontSize: 10, padding: '2px 6px', borderRadius: 4, background: 'var(--elev)', color: 'var(--muted)' }}>/{act.subdir}</span>}
-                  {paramCount > 0 && <span className="mono" style={{ fontSize: 10, padding: '2px 6px', borderRadius: 4, background: 'rgba(76,141,255,.14)', color: '#4C8DFF' }}>{paramCount} {paramCount === 1 ? 'param' : 'params'}</span>}
+                  {paramCount > 0 && <span className="mono" style={{ fontSize: 10, padding: '2px 6px', borderRadius: 4, background: 'rgba(76,141,255,.14)', color: 'var(--info)' }}>{paramCount} {paramCount === 1 ? 'param' : 'params'}</span>}
                   {envCount > 0 && <span className="mono" style={{ fontSize: 10, padding: '2px 6px', borderRadius: 4, background: 'var(--elev)', color: 'var(--muted)' }}>{envCount} env</span>}
-                  {act.external && <span className="mono" style={{ fontSize: 10, padding: '2px 6px', borderRadius: 4, background: 'rgba(210,153,34,.14)', color: '#D29922' }}>{L('externo', 'external')}</span>}
+                  {act.external && <span className="mono" style={{ fontSize: 10, padding: '2px 6px', borderRadius: 4, background: 'rgba(210,153,34,.14)', color: 'var(--warn)' }}>{L('externo', 'external')}</span>}
                   {act.save_artifact && <span className="mono" style={{ fontSize: 10, padding: '2px 6px', borderRadius: 4, background: 'rgba(124,124,240,.14)', color: 'var(--acc)' }}>{L('artefacto', 'artifact')}</span>}
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginLeft: 'auto' }}>
@@ -407,7 +407,7 @@ export default function Actions({ projects, project: globalProject = 'all', setP
                         </button>
                       )}
                       <button type="button" className="hv" onClick={() => setCustomModal({ action: act })} style={{ padding: '6px 9px', borderRadius: 7, border: '1px solid var(--line)', fontSize: 12 }}>{L('Editar', 'Edit')}</button>
-                      <button type="button" className="hv" onClick={() => deleteCustom(act)} style={{ padding: '6px 9px', borderRadius: 7, border: '1px solid rgba(240,82,82,.35)', color: '#F05252', fontSize: 12 }}>{L('Eliminar', 'Delete')}</button>
+                      <button type="button" className="hv" onClick={() => deleteCustom(act)} style={{ padding: '6px 9px', borderRadius: 7, border: '1px solid rgba(240,82,82,.35)', color: 'var(--bad)', fontSize: 12 }}>{L('Eliminar', 'Delete')}</button>
                     </>
                   )}
                 </div>

@@ -539,7 +539,7 @@ export function IntegrationItem({ item, variant = 'row', onConfigure, onTest, on
         </div>
         <p style={{ margin: 0, fontSize: 12, color: 'var(--muted)', lineHeight: 1.5, flex: 1 }}>{desc}</p>
         {item.last_test && !item.last_test.ok && (
-          <div style={{ fontSize: 11.5, color: '#F05252', lineHeight: 1.4 }}>{item.last_test.detail}</div>
+          <div style={{ fontSize: 11.5, color: 'var(--bad)', lineHeight: 1.4 }}>{item.last_test.detail}</div>
         )}
         {!isSoon && (
           <div style={{ display: 'flex', gap: 6 }}>
@@ -597,7 +597,7 @@ export function IntegrationItem({ item, variant = 'row', onConfigure, onTest, on
               </button>
             )}
             {item.configured && onRemove && (
-              <button type="button" className="hv" onClick={() => onRemove(item)} style={{ padding: '6px 10px', borderRadius: 7, border: '1px solid rgba(240,82,82,.4)', color: '#F05252', fontSize: 12 }}>
+              <button type="button" className="hv" onClick={() => onRemove(item)} style={{ padding: '6px 10px', borderRadius: 7, border: '1px solid rgba(240,82,82,.4)', color: 'var(--bad)', fontSize: 12 }}>
                 {L('Quitar', 'Remove')}
               </button>
             )}
@@ -608,7 +608,7 @@ export function IntegrationItem({ item, variant = 'row', onConfigure, onTest, on
         <div role={item.last_test.ok ? 'status' : 'alert'} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '7px 10px', borderRadius: 8, fontSize: 12, border: `1px solid ${item.last_test.ok ? 'rgba(47,182,124,.35)' : 'rgba(240,82,82,.4)'}`, background: item.last_test.ok ? 'rgba(47,182,124,.08)' : 'rgba(240,82,82,.08)', color: item.last_test.ok ? '#2FB67C' : '#F05252' }}>
           <span style={{ flex: 1 }}>{L('Última prueba', 'Last test')}: {item.last_test.detail}</span>
           {!item.last_test.ok && onTest && (
-            <button type="button" className="hv" disabled={testing} onClick={() => onTest(item)} style={{ padding: '3px 8px', borderRadius: 6, border: '1px solid rgba(240,82,82,.4)', color: '#F05252', fontSize: 11.5 }}>
+            <button type="button" className="hv" disabled={testing} onClick={() => onTest(item)} style={{ padding: '3px 8px', borderRadius: 6, border: '1px solid rgba(240,82,82,.4)', color: 'var(--bad)', fontSize: 11.5 }}>
               {L('Reintentar', 'Retry')}
             </button>
           )}

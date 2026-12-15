@@ -293,7 +293,7 @@ export default function Tasks({ project, projects, byId, configuredAgents = [], 
                           {t.estimated_hours != null && <span className="mono" style={{ fontSize: 10, padding: '1px 6px', borderRadius: 4, background: 'var(--elev)', color: 'var(--muted)', flex: 'none', whiteSpace: 'nowrap' }}>{t.estimated_hours} h</span>}
                           {(t.blocked_by?.length > 0 || t.tags?.includes('blocked')) && (
                             <span role="img" aria-label={L('Bloqueada', 'Blocked')} title={t.blocked_by?.length ? `${L('Bloqueada por', 'Blocked by')}: ${t.blocked_by.map((d) => `${d.code || '#' + d.id} ${d.title}`).join(', ')}` : L('Bloqueada', 'Blocked')}
-                              style={{ display: 'inline-flex', color: '#F05252', flex: 'none' }}>
+                              style={{ display: 'inline-flex', color: 'var(--bad)', flex: 'none' }}>
                               <Icon name="lock" size={13} stroke={2} />
                             </span>
                           )}
@@ -351,7 +351,7 @@ export default function Tasks({ project, projects, byId, configuredAgents = [], 
                     <span className="trunc">{t.title}</span>
                     <CxBadge t={t} lang={lang} />
                     {t.estimated_hours != null && <span className="mono" style={{ fontSize: 10, padding: '1px 6px', borderRadius: 4, background: 'var(--elev)', color: 'var(--muted)', flex: 'none' }}>{t.estimated_hours} h</span>}
-                    {t.blocked_by?.length > 0 && <span className="mono" style={{ fontSize: 10, padding: '1px 5px', borderRadius: 4, color: '#F05252', border: '1px solid rgba(240,82,82,.35)', flex: 'none' }}>{L('bloqueada por', 'blocked by')} {t.blocked_by.map((d) => d.code || `#${d.id}`).join(', ')}</span>}
+                    {t.blocked_by?.length > 0 && <span className="mono" style={{ fontSize: 10, padding: '1px 5px', borderRadius: 4, color: 'var(--bad)', border: '1px solid rgba(240,82,82,.35)', flex: 'none' }}>{L('bloqueada por', 'blocked by')} {t.blocked_by.map((d) => d.code || `#${d.id}`).join(', ')}</span>}
                     {t.reopened_deps?.length > 0 && <ReopenedDepsBadge deps={t.reopened_deps} L={L} />}
                   </span>
                   <span style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}><ProjectIcon project={t.p} size={22} /></span>
@@ -410,7 +410,7 @@ function ReopenedDepsBadge({ deps, L }) {
   const refs = deps.map((d) => d.code || `#${d.id}`)
   return (
     <span className="mono" title={`${L('Cerrada con dependencias reabiertas', 'Closed with reopened dependencies')}: ${deps.map((d) => `${d.code || '#' + d.id} ${d.title}`).join(', ')}`}
-      style={{ fontSize: 10, padding: '1px 6px', borderRadius: 4, color: '#D29922', border: '1px solid rgba(210,153,34,.4)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0, flex: 'none' }}>
+      style={{ fontSize: 10, padding: '1px 6px', borderRadius: 4, color: 'var(--warn)', border: '1px solid rgba(210,153,34,.4)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0, flex: 'none' }}>
       {L('dep. reabierta', 'dep. reopened')} {refs.slice(0, 2).join(', ')}{refs.length > 2 ? ` +${refs.length - 2}` : ''}
     </span>
   )
@@ -578,7 +578,7 @@ function Dependencies({ t, allTasks, onOpenTask }) {
         <Btn type="submit" disabled={!pick} loading={busy} style={{ padding: '4px 10px', borderRadius: 6, fontSize: 12, flex: 'none' }}>{L('Añadir', 'Add')}</Btn>
       </form>
       {depError && (
-        <div role="alert" style={{ padding: '7px 10px', borderRadius: 7, border: '1px solid rgba(210,153,34,.45)', background: 'rgba(210,153,34,.09)', color: '#D29922', fontSize: 12 }}>
+        <div role="alert" style={{ padding: '7px 10px', borderRadius: 7, border: '1px solid rgba(210,153,34,.45)', background: 'rgba(210,153,34,.09)', color: 'var(--warn)', fontSize: 12 }}>
           {depError}
         </div>
       )}
@@ -708,15 +708,15 @@ function TaskDrawer({ id, initialTab, state = 'open', byId, allTasks, agentsList
               {t.required_role && <span title={L('Rol requerido: decide a qué agente se asigna', 'Required role: decides which agent gets it')}>{L('rol', 'role')}: {roleLabel(t.required_role)}</span>}
               {t.sprint && <span>sprint: {t.sprint}</span>}
               {t.estimated_hours != null && <span>{L('estimado', 'estimate')}: {t.estimated_hours} h</span>}
-              {t.review_state === 'approved' && <span style={{ color: '#2FB67C' }}>✓ {L('plan aprobado', 'plan approved')}</span>}
+              {t.review_state === 'approved' && <span style={{ color: 'var(--ok)' }}>✓ {L('plan aprobado', 'plan approved')}</span>}
             </div>
           )}
           {t && (t.blocked_by ?? []).some((d) => d.status !== 'done') && (t.status === 'done' ? (
-            <div className="mono" role="note" style={{ fontSize: 11.5, padding: '7px 10px', borderRadius: 7, border: '1px solid rgba(210,153,34,.4)', background: 'rgba(210,153,34,.08)', color: '#D29922' }}>
+            <div className="mono" role="note" style={{ fontSize: 11.5, padding: '7px 10px', borderRadius: 7, border: '1px solid rgba(210,153,34,.4)', background: 'rgba(210,153,34,.08)', color: 'var(--warn)' }}>
               {L('Cerrada con dependencias reabiertas:', 'Closed with reopened dependencies:')} {(t.blocked_by ?? []).filter((d) => d.status !== 'done').map((d) => `${d.code || `#${d.id}`} (${statusLabel(d.status, lang)})`).join(', ')}
             </div>
           ) : (
-            <div className="mono" style={{ fontSize: 11.5, padding: '7px 10px', borderRadius: 7, border: '1px solid rgba(240,82,82,.4)', background: 'rgba(240,82,82,.08)', color: '#F05252' }}>
+            <div className="mono" style={{ fontSize: 11.5, padding: '7px 10px', borderRadius: 7, border: '1px solid rgba(240,82,82,.4)', background: 'rgba(240,82,82,.08)', color: 'var(--bad)' }}>
               {L('Bloqueada por', 'Blocked by')} {(t.blocked_by ?? []).filter((d) => d.status !== 'done').map((d) => d.code || `#${d.id}`).join(', ')}
             </div>
           ))}
@@ -726,7 +726,7 @@ function TaskDrawer({ id, initialTab, state = 'open', byId, allTasks, agentsList
                 <span className="mono" style={{ fontSize: 10, padding: '2px 6px', borderRadius: 4, background: 'rgba(124,124,240,.18)', color: '#A5A5F5' }}>{L('APROBAR', 'APPROVE')}</span>
                 <span style={{ fontWeight: 500, flex: 1 }}>{L(`Plan listo para revisar · ${t.agent || 'el agente'} espera tu visto bueno`, `Plan ready for review · ${t.agent || 'the agent'} awaits your approval`)}</span>
                 {tab !== 'plan' && <button className="hv" onClick={() => setTab('plan')} style={{ padding: '4px 9px', borderRadius: 6, border: '1px solid var(--line)', fontSize: 12 }}>{L('Ver plan', 'View plan')}</button>}
-                <button className="hv" onClick={() => setReview(review ? null : 'changes')} disabled={reviewing} style={{ padding: '4px 10px', borderRadius: 6, border: '1px solid rgba(210,153,34,.5)', color: '#D29922', fontSize: 12 }}>{L('Pedir cambios', 'Request changes')}</button>
+                <button className="hv" onClick={() => setReview(review ? null : 'changes')} disabled={reviewing} style={{ padding: '4px 10px', borderRadius: 6, border: '1px solid rgba(210,153,34,.5)', color: 'var(--warn)', fontSize: 12 }}>{L('Pedir cambios', 'Request changes')}</button>
                 <button className="btnp" onClick={() => sendReview('approve')} disabled={reviewing} style={{ padding: '4px 12px', borderRadius: 6, background: 'var(--acc)', color: 'var(--accfg)', fontWeight: 500, fontSize: 12 }}>{L('Aprobar', 'Approve')}</button>
               </div>
               {review === 'changes' && (
@@ -744,7 +744,7 @@ function TaskDrawer({ id, initialTab, state = 'open', byId, allTasks, agentsList
             </div>
           )}
           {t?.review_state === 'changes_requested' && (
-            <div className="mono" style={{ fontSize: 11.5, padding: '7px 10px', borderRadius: 7, border: '1px solid rgba(210,153,34,.4)', background: 'rgba(210,153,34,.08)', color: '#D29922' }}>
+            <div className="mono" style={{ fontSize: 11.5, padding: '7px 10px', borderRadius: 7, border: '1px solid rgba(210,153,34,.4)', background: 'rgba(210,153,34,.08)', color: 'var(--warn)' }}>
               {L(`Cambios pedidos ${ago(t.reviewed_at, Date.now(), lang)} · esperando un nuevo plan de ${t.agent || 'el agente'}`, `Changes requested ${ago(t.reviewed_at, Date.now(), lang)} · waiting for a revised plan from ${t.agent || 'the agent'}`)}
             </div>
           )}
@@ -768,7 +768,7 @@ function TaskDrawer({ id, initialTab, state = 'open', byId, allTasks, agentsList
             <div style={{ border: '1px solid var(--line)', borderRadius: 9, overflow: 'hidden' }}>
               {files.map((f) => (
                 <div key={f} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '9px 12px', borderBottom: '1px solid var(--line)', background: 'var(--bg)' }}>
-                  <span className="mono" style={{ width: 18, height: 18, borderRadius: 4, display: 'grid', placeItems: 'center', fontSize: 10.5, fontWeight: 600, background: 'rgba(76,141,255,.16)', color: '#4C8DFF', flex: 'none' }}>M</span>
+                  <span className="mono" style={{ width: 18, height: 18, borderRadius: 4, display: 'grid', placeItems: 'center', fontSize: 10.5, fontWeight: 600, background: 'rgba(76,141,255,.16)', color: 'var(--info)', flex: 'none' }}>M</span>
                   <span className="mono trunc" style={{ flex: 1, fontSize: 12 }} title={f}>{f}</span>
                 </div>
               ))}

@@ -785,7 +785,7 @@ function Inspector({ panel, sel, state = 'open', nodes, nodeById, edges, tasks, 
                 </div>
               ) : noAn && (
                 <div style={{ padding: '9px 11px', borderRadius: 8, border: '1px solid rgba(210,153,34,.45)', background: 'rgba(210,153,34,.08)', display: 'flex', flexDirection: 'column', gap: 8, fontSize: 12 }}>
-                  <span style={{ color: '#D29922' }}>{L('Este proyecto no tiene analizador: añade los nodos a mano.', 'This project has no analyzer: add nodes manually.')}</span>
+                  <span style={{ color: 'var(--warn)' }}>{L('Este proyecto no tiene analizador: añade los nodos a mano.', 'This project has no analyzer: add nodes manually.')}</span>
                   <button type="button" className="hv" onClick={() => onEdit({ kind: 'node' })}
                     style={{ alignSelf: 'flex-start', padding: '5px 10px', borderRadius: 6, border: '1px solid var(--line)', background: 'var(--card)', fontSize: 12 }}>
                     {L('Añadir nodo', 'Add node')}

@@ -220,7 +220,7 @@ export function CustomActionModal({ action, projects, onClose, onSaved }) {
                   <option value="select">{L('Lista', 'Select')}</option>
                   <option value="bool">{L('Sí / No', 'Boolean')}</option>
                 </select>
-                <button type="button" className="hv" onClick={() => removeParam(idx)} aria-label={L('Quitar parámetro', 'Remove parameter')} style={{ width: 28, height: 28, borderRadius: 6, display: 'grid', placeItems: 'center', color: '#F05252' }}>
+                <button type="button" className="hv" onClick={() => removeParam(idx)} aria-label={L('Quitar parámetro', 'Remove parameter')} style={{ width: 28, height: 28, borderRadius: 6, display: 'grid', placeItems: 'center', color: 'var(--bad)' }}>
                   <Icon name="trash" size={13} />
                 </button>
               </div>
@@ -249,7 +249,7 @@ export function CustomActionModal({ action, projects, onClose, onSaved }) {
               </div>
             </div>
           ))}
-          {err.params && <span style={{ fontSize: 11.5, color: '#F05252' }}>{err.params}</span>}
+          {err.params && <span style={{ fontSize: 11.5, color: 'var(--bad)' }}>{err.params}</span>}
         </div>
 
         <Field group label={L('Proyecto', 'Project')} error={err.project}>
@@ -419,7 +419,7 @@ export function RunActionModal({ action, projects, defaultProject, onClose, onRu
           )}
         </div>
         {(isRepo || action.external) && (
-          <label style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '7px 10px', borderRadius: 8, border: '1px solid rgba(210,153,34,.4)', background: 'rgba(210,153,34,.08)', color: '#D29922', fontSize: 12, cursor: 'pointer' }}>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '7px 10px', borderRadius: 8, border: '1px solid rgba(210,153,34,.4)', background: 'rgba(210,153,34,.08)', color: 'var(--warn)', fontSize: 12, cursor: 'pointer' }}>
             <input type="checkbox" checked={confirmed} onChange={(e) => { setConfirmed(e.target.checked); setErr('') }} style={{ accentColor: '#D29922' }} />
             {L('He revisado el comando y confirmo su ejecución', 'I reviewed the command and confirm running it')}
           </label>
@@ -429,7 +429,7 @@ export function RunActionModal({ action, projects, defaultProject, onClose, onRu
             <PairBrowser onPaired={session.reload} />
           </InfoNote>
         )}
-        {err && <div role="alert" style={{ fontSize: 12, color: '#F05252' }}>{err}</div>}
+        {err && <div role="alert" style={{ fontSize: 12, color: 'var(--bad)' }}>{err}</div>}
       </form>
     </Modal>
   )
@@ -494,7 +494,7 @@ export function PresetsModal({ projects, defaultProject, existingIds, onClose, o
         <div style={{ flex: '1 1 220px', minWidth: 180, display: 'flex', flexDirection: 'column', gap: 2 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
             <span className="mono" style={{ fontWeight: 600, fontSize: 12.5 }}>{item.name}</span>
-            {item.recommended && <span className="mono" style={{ fontSize: 10, padding: '1px 6px', borderRadius: 4, background: 'rgba(47,182,124,.14)', color: '#2FB67C' }}>{L('recomendada', 'recommended')}</span>}
+            {item.recommended && <span className="mono" style={{ fontSize: 10, padding: '1px 6px', borderRadius: 4, background: 'rgba(47,182,124,.14)', color: 'var(--ok)' }}>{L('recomendada', 'recommended')}</span>}
             {!item.available && <span className="mono" style={{ fontSize: 10, padding: '1px 6px', borderRadius: 4, background: 'var(--elev)', color: 'var(--muted)' }}>{L('no instalado', 'not installed')}</span>}
           </div>
           <span style={{ fontSize: 12, color: 'var(--muted)' }}>{en ? (item.description_en || item.description) : item.description}</span>
@@ -527,7 +527,7 @@ export function PresetsModal({ projects, defaultProject, existingIds, onClose, o
           {loading && data && <span className="mono" style={{ fontSize: 11, color: 'var(--muted)' }}>{L('actualizando…', 'updating…')}</span>}
         </div>
       )}
-      {err && <div role="alert" style={{ fontSize: 12, color: '#F05252' }}>{err}</div>}
+      {err && <div role="alert" style={{ fontSize: 12, color: 'var(--bad)' }}>{err}</div>}
       {!data && !err && <div className="skel" style={{ height: 120 }} />}
       {data && (
         <div style={{ opacity: loading ? 0.65 : 1, transition: 'opacity 140ms ease', display: 'flex', flexDirection: 'column', gap: 14 }}>
@@ -590,7 +590,7 @@ export function ShareToRepoModal({ action, projects, defaultProject, onClose, on
         <input type="checkbox" checked={overwrite} onChange={(e) => setOverwrite(e.target.checked)} />
         {L('Sobrescribir si ya existe una acción con el mismo id en el repo', 'Overwrite if an action with the same id already exists in the repo')}
       </label>
-      {err && <div role="alert" style={{ fontSize: 12, color: '#F05252' }}>{err}</div>}
+      {err && <div role="alert" style={{ fontSize: 12, color: 'var(--bad)' }}>{err}</div>}
     </Modal>
   )
 }
@@ -655,7 +655,7 @@ export function ImportExportModal({ actions, onClose, onImported }) {
       {tab === 'export' ? (
         <Field label={L('Tus acciones propias (compatible con .spec2ship/actions.json)', 'Your local actions (compatible with .spec2ship/actions.json)')}>
           <textarea readOnly rows={12} className="mono" value={exportedJson} style={{ ...inputStyle, fontSize: 11.5 }} />
-          {omittedEnv.length > 0 && <span style={{ fontSize: 11.5, color: '#D29922' }}>{L('Sin valores de credenciales en claro:', 'Without plaintext credential values:')} <span className="mono">{omittedEnv.join(', ')}</span> {L('(usa secret:<clave>)', '(use secret:<key>)')}</span>}
+          {omittedEnv.length > 0 && <span style={{ fontSize: 11.5, color: 'var(--warn)' }}>{L('Sin valores de credenciales en claro:', 'Without plaintext credential values:')} <span className="mono">{omittedEnv.join(', ')}</span> {L('(usa secret:<clave>)', '(use secret:<key>)')}</span>}
         </Field>
       ) : (
         <>
@@ -666,7 +666,7 @@ export function ImportExportModal({ actions, onClose, onImported }) {
             <input type="checkbox" checked={overwrite} onChange={(e) => setOverwrite(e.target.checked)} />
             {L('Sobrescribir acciones existentes con el mismo id', 'Overwrite existing actions with the same id')}
           </label>
-          {err && <div role="alert" style={{ fontSize: 12, color: '#F05252' }}>{err}</div>}
+          {err && <div role="alert" style={{ fontSize: 12, color: 'var(--bad)' }}>{err}</div>}
         </>
       )}
     </Modal>

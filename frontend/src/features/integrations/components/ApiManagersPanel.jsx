@@ -294,7 +294,7 @@ function ApiManagerModal({ manager, projects, agents, onClose, onSaved }) {
                     key={k}
                     label={L(es, en)}
                     hint={stored[k] && !clearSec.includes(k)
-                      ? <span>{L('guardado', 'stored')} · <button type="button" className="hv" onClick={() => setClearSec((c) => [...c, k])} style={{ color: '#F05252', fontSize: 11 }}>{L('quitar', 'remove')}</button></span>
+                      ? <span>{L('guardado', 'stored')} · <button type="button" className="hv" onClick={() => setClearSec((c) => [...c, k])} style={{ color: 'var(--bad)', fontSize: 11 }}>{L('quitar', 'remove')}</button></span>
                       : clearSec.includes(k) ? L('se quitará al guardar', 'will be removed on save') : null}
                   >
                     <input
@@ -440,7 +440,7 @@ function LiveProbeBox({ manager, suggestedEndpoints }) {
           style={{ ...inputStyle, fontSize: 11.5, resize: 'vertical' }}
         />
       )}
-      {err && <div style={{ fontSize: 12, color: '#F05252' }}>{err}</div>}
+      {err && <div style={{ fontSize: 12, color: 'var(--bad)' }}>{err}</div>}
       {res && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
           <div className="mono" style={{ fontSize: 11.5, display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
@@ -449,7 +449,7 @@ function LiveProbeBox({ manager, suggestedEndpoints }) {
             <span style={{ color: 'var(--muted)' }}>auth={res.auth_type}</span>
             <span className="trunc" style={{ color: 'var(--muted)', maxWidth: 360 }} title={res.url}>{res.url}</span>
           </div>
-          {res.error && <div style={{ fontSize: 12, color: '#F05252' }}>{res.error}</div>}
+          {res.error && <div style={{ fontSize: 12, color: 'var(--bad)' }}>{res.error}</div>}
           <pre className="mono" style={{ margin: 0, padding: 8, borderRadius: 6, background: 'var(--bg)', border: '1px solid var(--line)', fontSize: 11, maxHeight: 200, overflow: 'auto' }}>
             {res.response_json !== null && res.response_json !== undefined
               ? JSON.stringify(res.response_json, null, 2)
@@ -656,7 +656,7 @@ export default function ApiManagersPanel() {
                   <button type="button" className="hv" onClick={() => setModal(m)} title={L('Editar', 'Edit')} style={{ padding: '5px 8px', borderRadius: 6, border: '1px solid var(--line)' }}>
                     <Icon name="edit" size={13} />
                   </button>
-                  <button type="button" className="hv" onClick={() => removeOne(m)} title={L('Eliminar', 'Remove')} style={{ padding: '5px 8px', borderRadius: 6, border: '1px solid rgba(240,82,82,.35)', color: '#F05252' }}>
+                  <button type="button" className="hv" onClick={() => removeOne(m)} title={L('Eliminar', 'Remove')} style={{ padding: '5px 8px', borderRadius: 6, border: '1px solid rgba(240,82,82,.35)', color: 'var(--bad)' }}>
                     <Icon name="trash" size={13} />
                   </button>
                 </div>

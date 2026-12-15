@@ -203,7 +203,7 @@ export default function Repo({ project, projects, byId, go, setCrumb }) {
             {!r ? <div className="skel" style={{ height: 80 }} /> : r.branches.map((b) => (
               <div key={b.name} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '3px 0' }}>
                 <span className="mono trunc" style={{ fontSize: 12, fontWeight: b.current ? 600 : 400, color: b.current ? '#2FB67C' : 'var(--fg)' }}>{b.current ? '● ' : ''}{b.name}</span>
-                {b.track && <span className="mono" style={{ fontSize: 10.5, color: '#D29922' }}>{b.track.replace('ahead', '↑').replace('behind', '↓')}</span>}
+                {b.track && <span className="mono" style={{ fontSize: 10.5, color: 'var(--warn)' }}>{b.track.replace('ahead', '↑').replace('behind', '↓')}</span>}
                 {!b.upstream && <span className="mono" style={{ fontSize: 10.5, color: 'var(--muted)' }}>{L('solo local', 'local only')}</span>}
                 <span className="mono" style={{ marginLeft: 'auto', fontSize: 10.5, color: 'var(--muted)', whiteSpace: 'nowrap' }}>{ago(b.date, Date.now(), lang)}</span>
               </div>
@@ -261,7 +261,7 @@ function HostingPanel({ host, pm, isInvalidKey, card, listCard, H, go, onRefresh
     return (
       <div style={{ ...card, borderColor: 'rgba(240,82,82,.45)' }}>
         <H>{pm.name}</H>
-        <span style={{ fontSize: 12.5, color: '#F05252', lineHeight: 1.5 }}>{host.error}</span>
+        <span style={{ fontSize: 12.5, color: 'var(--bad)', lineHeight: 1.5 }}>{host.error}</span>
         <button type="button" className="btnp" onClick={() => go('settings', 'integrations')} style={{ alignSelf: 'flex-start', padding: '6px 12px', borderRadius: 7, background: 'var(--acc)', color: 'var(--accfg)', fontWeight: 500, fontSize: 12.5 }}>
           {L('Configurar', 'Configure')}
         </button>
@@ -273,7 +273,7 @@ function HostingPanel({ host, pm, isInvalidKey, card, listCard, H, go, onRefresh
     return (
       <div style={{ ...card, borderColor: 'rgba(240,82,82,.4)' }}>
         <H>{pm.name}</H>
-        <span style={{ fontSize: 12.5, color: '#F05252', lineHeight: 1.5 }}>{host.error}</span>
+        <span style={{ fontSize: 12.5, color: 'var(--bad)', lineHeight: 1.5 }}>{host.error}</span>
         <button type="button" className="hv" onClick={onRefresh} disabled={refreshing} aria-busy={refreshing} style={{ display: 'inline-flex', alignItems: 'center', gap: 6, alignSelf: 'flex-start', padding: '5px 11px', borderRadius: 7, border: '1px solid var(--line)', fontSize: 12 }}>
           {refreshing && <Spinner size={11} />}{refreshing ? L('Actualizando…', 'Refreshing…') : L('Reintentar', 'Retry')}
         </button>
@@ -296,7 +296,7 @@ function HostingPanel({ host, pm, isInvalidKey, card, listCard, H, go, onRefresh
                 <span className="mono" style={{ fontSize: 11, color: 'var(--muted)' }}>{pm.prPrefix}{m.iid}</span>
                 <span className="trunc" style={{ flex: 1 }}>{m.title}</span>
                 {m.draft && <span className="mono" style={{ fontSize: 10, padding: '1px 5px', borderRadius: 4, background: 'var(--elev)', color: 'var(--muted)' }}>{L('borrador', 'draft')}</span>}
-                {m.conflicts && <span className="mono" style={{ fontSize: 10, padding: '1px 5px', borderRadius: 4, background: 'rgba(240,82,82,.14)', color: '#F05252' }}>{L('conflictos', 'conflicts')}</span>}
+                {m.conflicts && <span className="mono" style={{ fontSize: 10, padding: '1px 5px', borderRadius: 4, background: 'rgba(240,82,82,.14)', color: 'var(--bad)' }}>{L('conflictos', 'conflicts')}</span>}
               </span>
               <span className="mono" style={{ fontSize: 10.5, color: 'var(--muted)' }}>{m.source} → {m.target} · {m.author} · {ago(m.updated_at, Date.now(), lang)}</span>
             </a>

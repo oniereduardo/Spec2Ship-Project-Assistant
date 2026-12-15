@@ -484,7 +484,7 @@ export function Shell() {
                 </div>
               ) : (
                 <div role="alert" style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '10px 20px', background: 'rgba(240,82,82,.08)', borderBottom: '1px solid rgba(240,82,82,.35)', flexWrap: 'wrap' }}>
-                  <span style={{ width: 28, height: 28, borderRadius: 7, display: 'grid', placeItems: 'center', background: 'rgba(240,82,82,.16)', color: '#F05252', flex: 'none' }}><Icon name="wifiOff" size={15} stroke={2} /></span>
+                  <span style={{ width: 28, height: 28, borderRadius: 7, display: 'grid', placeItems: 'center', background: 'rgba(240,82,82,.16)', color: 'var(--bad)', flex: 'none' }}><Icon name="wifiOff" size={15} stroke={2} /></span>
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 2, flex: 1, minWidth: 260 }}>
                     <span style={{ fontWeight: 600 }}>{t('Sin conexión con Spec2Ship')}</span>
                     <span style={{ fontSize: 12, color: 'var(--muted)' }}>

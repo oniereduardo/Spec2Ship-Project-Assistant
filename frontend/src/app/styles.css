@@ -1,4 +1,4 @@
-/* Sistema de diseño de Spec2Ship Project Assistant (lienzo de diseño · DesignSystem.dc.html; marca en docs/brand/). */
+/* Sistema de diseño de Spec2Ship Project Assistant (marca en docs/brand/). */
 :root, .orch {
   --bg: #0B0D11; --card: #13161C; --elev: #181C23; --line: #1F242D; --fg: #E6E8EC; --muted: #8B93A1; --subtle: #7A8291;
   --acc: #7C7CF0; --accfg: #0B0D11; --hov: #1A1E26;
@@ -11,12 +11,18 @@
   --ease-out: cubic-bezier(.2,.8,.2,1);
   --ease-in: cubic-bezier(.5,0,.9,.4);
   --ease-spring: cubic-bezier(.34,1.56,.64,1);
+  /* Escala de espaciado y radios: los valores que ya usan los estilos en línea */
+  --space-2: 2px; --space-4: 4px; --space-6: 6px; --space-8: 8px; --space-10: 10px; --space-12: 12px;
+  --space-14: 14px; --space-16: 16px; --space-18: 18px; --space-32: 32px;
+  --radius-xs: 4px; --radius-sm: 6px; --radius-md: 7px; --radius-lg: 8px; --radius-xl: 10px; --radius-2xl: 12px; --radius-pill: 999px;
   font-family: Inter, system-ui, sans-serif; font-size: 13px; color: var(--fg); background: var(--bg); color-scheme: dark;
 }
 html.light, .orch.light {
   --bg: #F7F8FA; --card: #FFFFFF; --elev: #F1F3F6; --line: #E3E6EB; --fg: #14171C; --muted: #555C68; --subtle: #6A717E;
   --acc: #5B5BD6; --accfg: #FFFFFF; --hov: #EEF0F4;
   --hl-k: #8E2DB0; --hl-s: #2F7A1F; --hl-n: #9A5200; --hl-f: #2A5CC4; --hl-c: #6A717E;
+  /* Estados más oscuros en claro: ≥4,5:1 como texto sobre --bg (los de oscuro solo daban 2,4–3,3:1) */
+  --ok: #1E7A52; --bad: #C43333; --warn: #8A6516; --info: #2F66D6;
   color-scheme: light;
 }
 html, body, #root { margin: 0; min-height: 100%; }

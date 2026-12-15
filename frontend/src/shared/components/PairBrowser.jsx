@@ -72,7 +72,7 @@ export function PairBrowser({ onPaired, intro = true }) {
           <Btn primary type="button" onClick={start} loading={busy === 'start'}>{L('Emparejar este navegador', 'Pair this browser')}</Btn>
         )}
       </div>
-      {err && <span role="alert" style={{ fontSize: 12, color: '#F05252' }}>{err}</span>}
+      {err && <span role="alert" style={{ fontSize: 12, color: 'var(--bad)' }}>{err}</span>}
     </div>
   )
 }
@@ -88,7 +88,7 @@ export function PairBanner() {
     <div className="banner-wrap" data-state={state}>
       <div className="banner-inner">
         <div role="status" style={{ padding: '10px 20px', borderBottom: '1px solid rgba(210,153,34,.4)', background: 'rgba(210,153,34,.08)', display: 'flex', gap: 14, alignItems: 'center', flexWrap: 'wrap' }}>
-          <span style={{ fontSize: 12.5, color: '#D29922', flex: '1 1 320px' }}>
+          <span style={{ fontSize: 12.5, color: 'var(--warn)', flex: '1 1 320px' }}>
             {L('Este navegador no está emparejado con el panel: puedes consultar, pero no hacer cambios hasta emparejarlo.',
               'This browser is not paired with the panel: you can browse, but cannot make changes until you pair it.')}
           </span>

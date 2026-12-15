@@ -92,7 +92,7 @@ function TemplateRunner({ t, projects }) {
           </Field>
         )}
       </div>
-      {targets && !targets.length && <div style={{ fontSize: 12.5, color: '#D29922' }}>{L(`Ningún componente de este proyecto encaja con la plantilla (${t.analyzers.join(', ')}).`, `No component of this project fits the template (${t.analyzers.join(', ')}).`)}</div>}
+      {targets && !targets.length && <div style={{ fontSize: 12.5, color: 'var(--warn)' }}>{L(`Ningún componente de este proyecto encaja con la plantilla (${t.analyzers.join(', ')}).`, `No component of this project fits the template (${t.analyzers.join(', ')}).`)}</div>}
       {project && targets?.length > 0 && (
         <div style={grid}>
           {t.variables.map((v) => (
@@ -103,7 +103,7 @@ function TemplateRunner({ t, projects }) {
           ))}
         </div>
       )}
-      {err && <div style={{ fontSize: 12.5, color: '#F05252' }}>{err}</div>}
+      {err && <div style={{ fontSize: 12.5, color: 'var(--bad)' }}>{err}</div>}
       <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
         <Btn type="button" onClick={preview} disabled={!project || !targets?.length || !!busy} loading={busy === 'preview'}>{L('Vista previa', 'Preview')}</Btn>
         <Btn primary type="button" onClick={generate} disabled={!pv || !newCount || !!busy} loading={busy === 'generate'}>{L(`Generar ${newCount || ''} archivos`.replace('  ', ' '), `Generate ${newCount || ''} files`.replace('  ', ' '))}</Btn>
@@ -115,7 +115,7 @@ function TemplateRunner({ t, projects }) {
       )}
       {done && (
         <div style={{ fontSize: 12.5, display: 'flex', flexDirection: 'column', gap: 4 }}>
-          <span style={{ color: '#2FB67C' }}>✓ {L(`${done.created.length} archivos creados en`, `${done.created.length} files created in`)} <span className="mono">{done.target}</span>{done.skipped.length ? L(` · ${done.skipped.length} ya existían`, ` · ${done.skipped.length} already existed`) : ''}</span>
+          <span style={{ color: 'var(--ok)' }}>✓ {L(`${done.created.length} archivos creados en`, `${done.created.length} files created in`)} <span className="mono">{done.target}</span>{done.skipped.length ? L(` · ${done.skipped.length} ya existían`, ` · ${done.skipped.length} already existed`) : ''}</span>
           {done.next_steps.map((s) => <span key={s} style={{ color: 'var(--muted)' }}>→ {s.replace(/`/g, '')}</span>)}
         </div>
       )}
