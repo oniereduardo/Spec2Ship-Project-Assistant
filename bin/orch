@@ -662,6 +662,10 @@ def main():
     x.add_argument("--hook", action="store_true", help="modo hook de Claude Code: silencioso, rápido, salida JSON")
     x = sub.add_parser("reply"); x.add_argument("msg_id", type=int); x.add_argument("text")
     x = sub.add_parser("ask"); x.add_argument("ref"); x.add_argument("text")
+    x.add_argument("--propose-task", dest="propose_task", default="", help="propone crear una tarea que el usuario confirma en el panel (S2S-103)")
+    x.add_argument("--priority", choices=["low", "medium", "high", "critical"], default="medium")
+    x.add_argument("--complexity", choices=["", "trivial", "low", "medium", "high", "critical"], default="")
+    x.add_argument("--role", default="")
 
     ar = sub.add_parser("artifact"); ars = ar.add_subparsers(dest="action", required=True)
     x = ars.add_parser("save"); x.add_argument("-t", "--title", required=True); x.add_argument("-f", "--file")
@@ -945,9 +949,19 @@ def main():
                                            "reply_to": a.msg_id, "kind": "answer"})
         return out(r, None if J else f"✓ respuesta enviada al usuario (mensaje {r['id']})")
     if a.cmd == "ask":
-        r = call("POST", "/api/messages", {"body": a.text, "sender": DEFAULT_AGENT, "recipient": "Usuario",
-                                           "task_id": task_id(a.ref, project), "kind": "question"})
-        return out(r, None if J else "✓ pregunta enviada al usuario (aparece en su Dashboard)")
+        tid = None if a.ref in ("-", "none", "new") else task_id(a.ref, project)
+        pid = detect_project(project) if tid is None else None
+        msg_body = a.text
+        if a.propose_task:
+            meta = [f"prioridad: {a.priority}"]
+            if a.complexity:
+                meta.append(f"complejidad: {a.complexity}")
+            if a.role:
+                meta.append(f"rol: {a.role}")
+            msg_body = f"[Propuesta de tarea: {a.propose_task} | {' | '.join(meta)}]\n{a.text}"
+        r = call("POST", "/api/messages", {"body": msg_body, "sender": DEFAULT_AGENT, "recipient": "Usuario",
+                                           "task_id": tid, "project_id": pid, "kind": "question"})
+        return out(r, None if J else ("✓ propuesta de tarea enviada al usuario para confirmar en el panel" if a.propose_task else "✓ pregunta enviada al usuario (aparece en su Dashboard)"))
     if a.cmd == "artifact":
         if a.action == "save":
             content = open(a.file, encoding="utf-8").read() if a.file else sys.stdin.read()

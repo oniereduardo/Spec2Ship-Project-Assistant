@@ -530,6 +530,216 @@ def delete_message(message_id: int):
     return {"deleted": message_id}
 
 
+class MessageToTaskIn(BaseModel):
+    mode: Literal["create", "reopen", "subtask"] = "create"
+    project_id: Optional[str] = None
+    title: str = Field("", max_length=240)
+    description: str = Field("", max_length=20000)
+    priority: Literal["low", "medium", "high", "critical"] = "medium"
+    complexity: Literal["", "trivial", "low", "medium", "high", "critical"] = ""
+    required_role: str = ""
+    agent: str = ""
+    target_task_id: Optional[int] = None
+    notify_agent: bool = True
+
+
+def convert_message_to_task(message_id: int, body: MessageToTaskIn):
+    """S2S-103: convierte una orientación del chat en tarea nueva, reapertura o subtarea,
+    vincula el mensaje a la tarea y entrega la orientación con task_id y contexto S2S-099 al agente."""
+    from app.modules.tasks import service as tasks_service
+    from app.modules.projects.service import get_project_or_404
+    from app.modules.agents.assignment import auto_assign
+
+    if body.required_role:
+        tasks_service._check_role(body.required_role)
+
+    delivery_msg = None
+    event_kind = "task.created"
+    with session() as conn:
+        msg = row(conn.execute("SELECT * FROM messages WHERE id=?", (message_id,)).fetchone())
+        if not msg:
+            raise HTTPException(404, "Mensaje no existe")
+
+        clean_body = (body.description or msg.get("body") or "").strip()
+        default_title = (body.title or "").strip()
+        if not default_title and body.mode in ("create", "subtask"):
+            first_line = next((ln.strip() for ln in clean_body.splitlines() if ln.strip()), "")
+            default_title = first_line[:120] or f"Orientación del chat #{message_id}"
+
+        inferred_agent = (body.agent or "").strip()
+        if not inferred_agent:
+            if msg["recipient"] not in (USER, "*"):
+                inferred_agent = msg["recipient"]
+            elif msg["sender"] not in (USER, "*"):
+                inferred_agent = msg["sender"]
+
+        if body.mode == "create":
+            pid = (body.project_id or msg.get("project_id") or "").strip()
+            if not pid:
+                raise HTTPException(400, "Debes indicar un proyecto para crear la tarea")
+            get_project_or_404(conn, pid)
+            task_data = {
+                "project_id": pid,
+                "parent_id": None,
+                "code": "",
+                "title": default_title,
+                "description": clean_body,
+                "status": "pending",
+                "priority": body.priority,
+                "complexity": body.complexity,
+                "required_role": body.required_role,
+                "agent": inferred_agent,
+                "sprint": "",
+                "estimated_hours": None,
+                "tags": [],
+                "files": [],
+                "plan": "",
+                "task_type": "feature",
+                "prerequisites": "",
+                "technical_scope": [],
+                "acceptance_criteria": [],
+                "out_of_scope": "",
+                "validation_strategy": "",
+            }
+            task = tasks_service.insert_task(conn, task_data)
+            tasks_service.add_log(
+                conn,
+                project_id=task["project_id"],
+                task_id=task["id"],
+                kind="status",
+                agent=USER,
+                message=f"Tarea creada desde orientación del chat (mensaje #{message_id})",
+            )
+            if not task.get("agent"):
+                task = auto_assign(conn, task, actor=USER)
+            event_kind = "task.created"
+
+        elif body.mode == "reopen":
+            if not body.target_task_id:
+                raise HTTPException(400, "Debes indicar target_task_id para reabrir una tarea")
+            target = tasks_service.get_task_or_404(conn, body.target_task_id)
+            changes: dict = {}
+            if target["status"] in ("done", "blocked", "testing"):
+                changes["status"] = "in_progress" if (target.get("plan") or "").strip() else "pending"
+            if body.agent and body.agent.strip() != target.get("agent"):
+                changes["agent"] = body.agent.strip()
+            if changes:
+                task = tasks_service._patch(
+                    conn,
+                    target["id"],
+                    changes,
+                    note=f"Orientación del chat (mensaje #{message_id}): {clean_body[:200]}",
+                    agent=USER,
+                    force_reason="Reabierta desde orientación del chat",
+                )
+            else:
+                tasks_service.add_log(
+                    conn,
+                    project_id=target["project_id"],
+                    task_id=target["id"],
+                    kind="note",
+                    agent=USER,
+                    message=f"Orientación vinculada desde el chat (mensaje #{message_id}): {clean_body[:240]}",
+                )
+                task = tasks_service.get_task_or_404(conn, target["id"])
+            event_kind = "task.updated"
+
+        else:  # subtask
+            if not body.target_task_id:
+                raise HTTPException(400, "Debes indicar target_task_id para añadir una subtarea")
+            parent = tasks_service.get_task_or_404(conn, body.target_task_id)
+            sub_data = {
+                "project_id": parent["project_id"],
+                "parent_id": parent["id"],
+                "code": "",
+                "title": default_title,
+                "description": clean_body,
+                "status": "pending",
+                "priority": body.priority,
+                "complexity": body.complexity,
+                "required_role": body.required_role,
+                "agent": inferred_agent or parent.get("agent") or "",
+                "sprint": parent.get("sprint") or "",
+                "estimated_hours": None,
+                "tags": [],
+                "files": [],
+                "plan": "",
+                "task_type": "feature",
+                "prerequisites": "",
+                "technical_scope": [],
+                "acceptance_criteria": [],
+                "out_of_scope": "",
+                "validation_strategy": "",
+            }
+            task = tasks_service.insert_task(conn, sub_data)
+            tasks_service.add_log(
+                conn,
+                project_id=parent["project_id"],
+                task_id=parent["id"],
+                kind="status",
+                agent=USER,
+                message=f"Subtarea «{task['title']}» añadida desde el chat (mensaje #{message_id})",
+            )
+            event_kind = "task.created"
+
+        dest_agent = task.get("agent") or inferred_agent or "*"
+
+        # CA-02: vincular el mensaje original a la tarea resultante
+        if body.notify_agent and msg["sender"] == USER:
+            # Re-entregar la orientación en el buzón del agente destino ahora con task_id
+            conn.execute(
+                "UPDATE messages SET task_id=?, project_id=?, recipient=?, read_at=NULL, read_by=NULL WHERE id=?",
+                (task["id"], task["project_id"], dest_agent, message_id),
+            )
+        else:
+            conn.execute(
+                "UPDATE messages SET task_id=?, project_id=? WHERE id=?",
+                (task["id"], task["project_id"], message_id),
+            )
+
+        updated_msg = row(conn.execute(
+            "SELECT m.*, t.code task_code, t.title task_title FROM messages m "
+            "LEFT JOIN tasks t ON t.id=m.task_id WHERE m.id=?",
+            (message_id,),
+        ).fetchone())
+
+        # CA-03: si el mensaje original era una propuesta del agente, enviamos confirmación vinculada
+        if body.notify_agent and msg["sender"] != USER:
+            ref = task.get("code") or f"#{task['id']}"
+            verb = {"create": "Tarea creada y confirmada", "reopen": "Tarea reabierta", "subtask": "Subtarea creada"}[body.mode]
+            delivery_msg = create_message(
+                conn,
+                body=f"{verb} ({ref}): {task['title']}",
+                sender=USER,
+                recipient=dest_agent,
+                task_id=task["id"],
+                project_id=task["project_id"],
+                reply_to=message_id,
+                kind="approval",
+            )
+
+    # CA-02: entregar contexto Memory-First (S2S-099) al agente destino
+    context = None
+    if dest_agent and dest_agent not in (USER, "*"):
+        try:
+            from app.modules.memory_graph.task_context import deliver_task_context
+            context = deliver_task_context(str(task["id"]), agent=dest_agent, via="inbox", since_version="last")
+        except Exception:
+            context = None
+
+    publish(event_kind, task)
+    publish("message.updated", updated_msg)
+    if delivery_msg:
+        publish("message.created", delivery_msg)
+
+    out = {"mode": body.mode, "task": task, "message": updated_msg}
+    if delivery_msg:
+        out["delivery_message"] = delivery_msg
+    if context:
+        out["context"] = context
+    return out
+
+
 def inbox(agent: str = USER, unread: bool = True, project_id: Optional[str] = None, task_id: Optional[int] = None,
           limit: int = 50):
     """Mensajes para `agent` (incluye los dirigidos a cualquier agente si `agent` no es el usuario)."""

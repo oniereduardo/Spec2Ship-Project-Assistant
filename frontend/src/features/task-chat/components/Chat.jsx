@@ -2,10 +2,11 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ago, fmtDateTime, tint } from "@/shared/utils/util";
 import { useData, useToast } from "@/core/live";
 import { useT } from "@/core/i18n";
-import { Btn } from "@/shared/components/Form";
+import { Btn, Select } from "@/shared/components/Form";
 import Icon from "@/shared/components/Icons";
 import { useConfirm } from "@/shared/components/Confirm";
 import { DateSeparator, MessageMenu, ReadTicks, UnreadDivider, dayKey, dayLabel } from "./ChatParts";
+import ConvertToTaskModal, { parseTaskProposal } from "./ConvertToTaskModal";
 
 const ARTIFACT_LINE_RE = /^\[(?:Artefacto adjunto|Attached artifact):\s*(.+?)\s*\|\s*([^\s|]+)\s*(?:\|\s*(.+?))?\]$/;
 
@@ -333,12 +334,14 @@ export default function Chat({
   projectId = null,
   draftId = null,
   onOpenArtifact = null,
+  onOpenTask = null,
   onRead = null,
 }) {
   const { lang, en, L } = useT();
   const toast = useToast();
   const confirm = useConfirm();
   const [editingId, setEditingId] = useState(null);
+  const [convertMsg, setConvertMsg] = useState(null);
   const [messageBusy, setMessageBusy] = useState("");
   const composerBeforeEdit = useRef(null);
   // Borrador persistente: la clave es por proyecto y por tarea (draftId) si se
@@ -700,6 +703,7 @@ export default function Chat({
     const mine = m.sender === "Usuario";
     const k = KIND[m.kind] ?? KIND.comment;
     const parsed = parseMessageBody(m.body);
+    const proposal = !m.task_id ? parseTaskProposal(parsed.text) : null;
     const replyParent = m.reply_to
       ? (messages ?? []).find((x) => x.id === m.reply_to) ?? null
       : null;
@@ -710,6 +714,7 @@ export default function Chat({
     const unreadForMe = !mine && !m.read_at && m.recipient === "Usuario";
     const canReply = !!onSend && !mine && m.recipient === "Usuario";
     const menu = [
+      ...(!m.task_id ? [{ label: L("Crear tarea", "Create task"), icon: "plus", onClick: () => setConvertMsg(m), disabled: !!messageBusy }] : []),
       ...(mine && onEdit ? [{ label: L("Editar", "Edit"), icon: "edit", onClick: () => beginEdit(m), disabled: !!messageBusy || busy || editingId !== null }] : []),
       ...(onDelete ? [{ label: L("Eliminar", "Delete"), icon: "trash", danger: true, onClick: () => removeMessage(m), disabled: !!messageBusy }] : []),
     ];
@@ -757,9 +762,21 @@ export default function Chat({
                   <span style={{ padding: "0 5px", borderRadius: 4, border: `1px solid ${k.c}`, color: k.c }}>{en ? k.en : k.label}</span>
                 )}
                 {showTask && (m.task_code || m.task_id) && (
-                  <span title={m.task_title || ""} style={{ padding: "0 5px", borderRadius: 4, background: "var(--card)", border: "1px solid var(--line)", color: "var(--fg)" }}>
-                    {m.task_code || `#${m.task_id}`}
-                  </span>
+                  onOpenTask ? (
+                    <button
+                      type="button"
+                      className="hv"
+                      onClick={() => onOpenTask({ id: m.task_id, code: m.task_code })}
+                      title={m.task_title || ""}
+                      style={{ padding: "0 5px", borderRadius: 4, background: "var(--card)", border: "1px solid var(--line)", color: "var(--fg)", fontSize: 10, cursor: "pointer" }}
+                    >
+                      {m.task_code || `#${m.task_id}`}
+                    </button>
+                  ) : (
+                    <span title={m.task_title || ""} style={{ padding: "0 5px", borderRadius: 4, background: "var(--card)", border: "1px solid var(--line)", color: "var(--fg)" }}>
+                      {m.task_code || `#${m.task_id}`}
+                    </span>
+                  )
                 )}
               </span>
             )}
@@ -811,7 +828,39 @@ export default function Chat({
                 )}
               </button>
             )}
-            {parsed.text && <span>{parsed.text}</span>}
+            {parsed.text && <span>{proposal ? proposal.body : parsed.text}</span>}
+            {proposal && (
+              <div
+                style={{
+                  marginTop: 6,
+                  padding: "8px 10px",
+                  borderRadius: 8,
+                  border: "1px solid rgba(124,124,240,.42)",
+                  background: "var(--card)",
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 10,
+                  whiteSpace: "normal",
+                }}
+              >
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ fontSize: 11, color: "var(--muted)" }}>
+                    {L("Propuesta de tarea", "Task proposal")}
+                  </div>
+                  <div className="trunc" style={{ fontSize: 12.5, fontWeight: 600 }}>
+                    {proposal.title}
+                  </div>
+                </div>
+                <Btn
+                  primary
+                  type="button"
+                  onClick={() => setConvertMsg(m)}
+                  style={{ padding: "4px 10px", fontSize: 11.5, flex: "none" }}
+                >
+                  {L("Confirmar tarea", "Confirm task")}
+                </Btn>
+              </div>
+            )}
             {parsed.attachments.length > 0 && (
               <div style={{ display: "flex", flexWrap: "wrap", gap: 6, minWidth: 0, maxWidth: "100%" }}>
                 {parsed.attachments.map((att) => (
@@ -1089,7 +1138,7 @@ export default function Chat({
           }}
         >
           {recipientOptions && (
-            <label
+            <div
               style={{
                 display: "flex",
                 alignItems: "center",
@@ -1098,26 +1147,14 @@ export default function Chat({
                 color: "var(--muted)",
               }}
             >
-              {L("Para", "To")}
-              <select
+              <span>{L("Para", "To")}</span>
+              <Select
                 value={to}
-                onChange={(e) => setTo(e.target.value)}
-                className="mono"
-                style={{
-                  fontSize: 11.5,
-                  padding: "3px 6px",
-                  borderRadius: 5,
-                  border: "1px solid var(--line)",
-                  background: "var(--card)",
-                }}
-              >
-                {recipientOptions.map(([v, l]) => (
-                  <option key={v} value={v}>
-                    {l}
-                  </option>
-                ))}
-              </select>
-            </label>
+                onChange={setTo}
+                options={recipientOptions.map(([v, l]) => ({ value: v, label: l }))}
+                style={{ minWidth: 140 }}
+              />
+            </div>
           )}
 
           {/* Selector flotante para adjuntar artefactos */}
@@ -1273,6 +1310,17 @@ export default function Chat({
     >
       {thread}
       {composer}
+      {convertMsg && (
+        <ConvertToTaskModal
+          message={convertMsg}
+          defaultProjectId={projectId || ""}
+          defaultAgent={defaultRecipient || ""}
+          onClose={() => setConvertMsg(null)}
+          onCreated={(task) => {
+            if (task && onOpenTask) onOpenTask(task);
+          }}
+        />
+      )}
     </div>
   );
 }

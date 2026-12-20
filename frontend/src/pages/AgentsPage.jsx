@@ -662,6 +662,7 @@ function AgentChatPane({
         defaultRecipient={a.name}
         projectId={project !== "all" ? project : null}
         onOpenArtifact={(ref) => go("artifacts", ref)}
+        onOpenTask={(t) => t?.id && go("tasks", t.id)}
         submitLabel={
           isNoInbox ? L("Guardar nota", "Save note") : L("Enviar", "Send")
         }
