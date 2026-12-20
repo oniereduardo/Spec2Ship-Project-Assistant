@@ -10,6 +10,7 @@ import { useConfirm } from "@/shared/components/Confirm";
 import { PairBrowser, usePanelSession } from "@/shared/components/PairBrowser";
 import { Isotype } from "@/shared/components/Brand";
 import Icon, { PlayIcon } from "@/shared/components/Icons";
+import PathBrowseButton from "@/shared/components/PathBrowseButton";
 import InfoNote from "@/shared/components/InfoNote";
 import ConnectorModal from "@/features/integrations/components/ConnectorModal";
 import EgressFields, { TokenHint } from "@/features/integrations/components/EgressFields";
@@ -21,6 +22,7 @@ import {
   validateRoute,
 } from "@/features/integrations/utils/egress";
 import ApiManagersPanel from "@/features/integrations/components/ApiManagersPanel";
+import OutboundRulesPanel from "@/features/integrations/components/OutboundRulesPanel";
 import AddProjectModal from "@/features/projects/components/AddProjectModal";
 import DeleteProjectModal from "@/features/projects/components/DeleteProjectModal";
 import TeamRolesPanel from "@/features/projects/components/TeamRolesPanel";
@@ -2499,13 +2501,21 @@ function AgentConfigCard({
                     <span style={{ fontSize: 11.5, fontWeight: 500 }}>
                       {L("Destino de entrega automática", "Hook destination")}
                     </span>
-                    <input
-                      className="mono"
-                      value={cpHookFile}
-                      onChange={(e) => setCpHookFile(e.target.value)}
-                      placeholder="~/.aider/hooks/orch-inbox.sh"
-                      style={inputStyle}
-                    />
+                    <div style={{ display: "flex", gap: 6 }}>
+                      <input
+                        className="mono"
+                        value={cpHookFile}
+                        onChange={(e) => setCpHookFile(e.target.value)}
+                        placeholder="~/.aider/hooks/orch-inbox.sh"
+                        style={{ ...inputStyle, flex: 1 }}
+                      />
+                      <PathBrowseButton
+                        mode="file"
+                        value={cpHookFile}
+                        onSelect={(selected) => setCpHookFile(selected)}
+                        title={L("Selecciona el archivo de entrega automática", "Select hook file")}
+                      />
+                    </div>
                   </label>
                   <label
                     style={{ display: "flex", flexDirection: "column", gap: 4 }}
@@ -2513,13 +2523,21 @@ function AgentConfigCard({
                     <span style={{ fontSize: 11.5, fontWeight: 500 }}>
                       {L("Destino de indicaciones", "Instructions destination")}
                     </span>
-                    <input
-                      className="mono"
-                      value={cpInstFile}
-                      onChange={(e) => setCpInstFile(e.target.value)}
-                      placeholder="~/.aider/CONVENTIONS.md"
-                      style={inputStyle}
-                    />
+                    <div style={{ display: "flex", gap: 6 }}>
+                      <input
+                        className="mono"
+                        value={cpInstFile}
+                        onChange={(e) => setCpInstFile(e.target.value)}
+                        placeholder="~/.aider/CONVENTIONS.md"
+                        style={{ ...inputStyle, flex: 1 }}
+                      />
+                      <PathBrowseButton
+                        mode="file"
+                        value={cpInstFile}
+                        onSelect={(selected) => setCpInstFile(selected)}
+                        title={L("Selecciona el archivo de indicaciones", "Select instructions file")}
+                      />
+                    </div>
                   </label>
                 </div>
                 <div
@@ -2825,6 +2843,7 @@ function IntegrationsSection() {
       )}
 
       <ApiManagersPanel />
+      <OutboundRulesPanel />
     </>
   );
 }
