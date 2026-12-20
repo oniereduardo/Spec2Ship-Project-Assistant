@@ -11,6 +11,7 @@ import asyncio
 import json
 import os
 import queue
+import re
 import shutil
 import signal
 import subprocess
@@ -31,6 +32,7 @@ MAX_TIMEOUT_S = 1800
 MAX_OUTPUT_LINES = 400
 MAX_RUNS_HISTORY = 50
 DEFAULT_HEARTBEAT_S = 15.0
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
 RunnerEventType = Literal["status", "log", "reservation", "review", "barrier", "error", "done"]
 
@@ -259,16 +261,108 @@ def _stream_run(run_id: str, proc: subprocess.Popen, timeout_s: int) -> None:
                     r["status"] = "failed"
                 r["exit_code"] = rc
                 r["finished_at"] = now()
-        snap = _snapshot(run_id, include_output=False)
+        snap = _snapshot(run_id, include_output=True)
         if snap:
-            events.publish("agent_run.updated", snap)
-            if snap["status"] in ("failed", "timeout"):
+            snap_meta = {k: v for k, v in snap.items() if k != "output"}
+            events.publish("agent_run.updated", snap_meta)
+            if snap_meta["status"] in ("failed", "timeout"):
                 emit_runner_event(
                     "error",
-                    {"run_id": run_id, "status": snap["status"], "exit_code": rc},
+                    {"run_id": run_id, "status": snap_meta["status"], "exit_code": rc},
                     run_id=run_id,
                 )
-            emit_runner_event("done", snap, run_id=run_id)
+            if snap_meta.get("post_reply"):
+                _publish_chat_reply(snap)
+            emit_runner_event("done", snap_meta, run_id=run_id)
+
+
+def _strip_ansi(text: str) -> str:
+    return _ANSI_RE.sub("", text or "")
+
+
+def _publish_chat_reply(snap: dict[str, Any]) -> None:
+    """Guarda la salida final del runner como respuesta del agente en el hilo del chat."""
+    lines = [_strip_ansi(ln) for ln in (snap.get("output") or [])]
+    body = "\n".join(lines).strip()
+    status = snap.get("status") or ""
+    if not body:
+        if status == "stopped":
+            body = "Ejecución detenida por el usuario."
+        elif status == "timeout":
+            body = f"Tiempo límite agotado ({snap.get('timeout_s')} s) sin salida."
+        elif status == "failed":
+            body = f"El comando terminó con error (exit {snap.get('exit_code')})."
+        else:
+            body = "Listo."
+    elif status == "timeout":
+        body += f"\n\n[Tiempo límite agotado ({snap.get('timeout_s')} s)]"
+    try:
+        from app.modules.agents.service import USER, create_message
+        reply_to = snap.get("reply_to_message_id")
+        with session() as conn:
+            if reply_to:
+                conn.execute(
+                    "UPDATE messages SET read_at=COALESCE(read_at, ?), read_by=COALESCE(read_by, ?) WHERE id=?",
+                    (now(), snap["agent"], reply_to),
+                )
+            msg = create_message(
+                conn,
+                body=body[:19500],
+                sender=snap["agent"],
+                recipient=USER,
+                task_id=snap.get("task_id"),
+                project_id=snap.get("project_id"),
+                reply_to=reply_to,
+                kind="answer",
+            )
+        events.publish("message.created", msg)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def find_enabled_project_for_agent(agent: str, preferred_project: str | None = None) -> str | None:
+    """Devuelve el proyecto donde `agent` tiene el ejecutor habilitado (priorizando `preferred_project`)."""
+    ag = (agent or "").strip()
+    if not ag:
+        return None
+    perms = _all_perms()
+    if preferred_project and bool((perms.get(preferred_project) or {}).get(ag, {}).get("enabled", False)):
+        return preferred_project
+    for pid, proj_perms in perms.items():
+        if isinstance(proj_perms, dict) and bool((proj_perms.get(ag) or {}).get("enabled", False)):
+            return pid
+    return None
+
+
+def maybe_wake_agent_for_message(msg: dict[str, Any]) -> dict[str, Any] | None:
+    """Despierta automáticamente el CLI headless del agente cuando el usuario le escribe en el chat."""
+    if not msg or msg.get("sender") != "Usuario":
+        return None
+    agent = (msg.get("recipient") or "").strip()
+    if not agent or agent in ("Usuario", "*"):
+        return None
+    pid = find_enabled_project_for_agent(agent, msg.get("project_id"))
+    if not pid:
+        return None
+    enabled, cfg = is_runner_enabled(pid, agent)
+    if not enabled:
+        return None
+    template = list(cfg.get("command") or profiles.default_runner_command(agent))
+    if not template:
+        return None
+    try:
+        return start_run(
+            project_id=pid,
+            agent=agent,
+            prompt=str(msg.get("body") or ""),
+            task_id=msg.get("task_id"),
+            trigger="chat",
+            reply_to_message_id=msg.get("id"),
+            post_reply=True,
+        )
+    except Exception as exc:  # noqa: BLE001
+        emit_runner_event("error", {"agent": agent, "project_id": pid, "message": str(exc)})
+        return None
 
 
 def start_run(
@@ -279,6 +373,8 @@ def start_run(
     task_id: int | None = None,
     trigger: str = "manual",
     timeout_s: int | None = None,
+    reply_to_message_id: int | None = None,
+    post_reply: bool = False,
 ) -> dict[str, Any]:
     """Lanza el agente configurado en segundo plano en la carpeta del proyecto (requiere activación explícita)."""
     enabled, cfg = is_runner_enabled(project_id, agent)
@@ -333,6 +429,8 @@ def start_run(
         "exit_code": None,
         "started_at": now(),
         "finished_at": "",
+        "reply_to_message_id": reply_to_message_id,
+        "post_reply": bool(post_reply),
         "output": deque(maxlen=MAX_OUTPUT_LINES),
     }
     with _lock:

@@ -227,7 +227,7 @@ export default function AgentRunnerPanel() {
         <div>
           <div style={{ fontSize: 14, fontWeight: 600 }}>{L("Ejecutor de agentes sin interfaz", "Headless agent runner")}</div>
           <div style={{ fontSize: 12, color: "var(--muted)" }}>
-            {L("Desactivado por defecto. Actívalo por proyecto y agente para lanzar CLIs en segundo plano con cola FIFO, revisión cruzada y barrera de commit.", "Disabled by default. Enable per project and agent to run headless CLIs with FIFO file locks, cross-review, and commit barrier.")}
+            {L("Desactivado por defecto. Al activarlo para un agente y proyecto, cuando le escribas en el Chat se despertará automáticamente y responderá en vivo.", "Disabled by default. When enabled for an agent and project, messaging it in Chat automatically wakes it up and streams its reply live.")}
           </div>
         </div>
         <Select

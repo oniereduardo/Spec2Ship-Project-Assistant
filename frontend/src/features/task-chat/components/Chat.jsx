@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { api, eventsUrl } from "@/core/api";
 import { ago, fmtDateTime, tint } from "@/shared/utils/util";
 import { useData, useToast } from "@/core/live";
 import { useT } from "@/core/i18n";
@@ -7,6 +8,9 @@ import Icon from "@/shared/components/Icons";
 import { useConfirm } from "@/shared/components/Confirm";
 import { DateSeparator, MessageMenu, ReadTicks, UnreadDivider, dayKey, dayLabel } from "./ChatParts";
 import ConvertToTaskModal, { parseTaskProposal } from "./ConvertToTaskModal";
+
+const ANSI_RE = /\x1b\[[0-9;]*[A-Za-z]/g;
+const stripAnsi = (s = "") => String(s).replace(ANSI_RE, "");
 
 const ARTIFACT_LINE_RE = /^\[(?:Artefacto adjunto|Attached artifact):\s*(.+?)\s*\|\s*([^\s|]+)\s*(?:\|\s*(.+?))?\]$/;
 
@@ -392,8 +396,69 @@ export default function Chat({
   const [attachments, setAttachments] = useState([]);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [artQuery, setArtQuery] = useState("");
+  const [liveRun, setLiveRun] = useState(null);
+  const [stoppingRun, setStoppingRun] = useState(false);
   const pickerRef = useRef(null);
   const { data: allArtifacts } = useData("/api/artifacts", ["artifact"]);
+  const { data: runnerCfg } = useData("/api/agents/runner/config", ["settings"]);
+
+  const autoWakeProject = useMemo(() => {
+    const targetAgent = to && to !== "*" && to !== "Usuario" ? to : null;
+    if (!targetAgent || !runnerCfg?.permissions) return null;
+    const perms = runnerCfg.permissions;
+    if (projectId && perms[projectId]?.[targetAgent]?.enabled) return projectId;
+    for (const [pid, pmap] of Object.entries(perms)) {
+      if (pmap?.[targetAgent]?.enabled) return pid;
+    }
+    return null;
+  }, [runnerCfg, to, projectId]);
+
+  useEffect(() => {
+    if (typeof EventSource === "undefined") return undefined;
+    const watchAgent = to && to !== "*" && to !== "Usuario" ? to : defaultRecipient;
+    if (!watchAgent || watchAgent === "*" || watchAgent === "Usuario") return undefined;
+    const es = new EventSource(eventsUrl());
+    es.onmessage = (e) => {
+      try {
+        const msg = JSON.parse(e.data);
+        const p = msg.payload || {};
+        if ((msg.event === "runner.status" || msg.event === "agent_run.updated") && p.agent === watchAgent) {
+          if (projectId && p.project_id && p.project_id !== projectId) return;
+          if (p.status === "running") {
+            const rid = p.run_id || p.id;
+            setLiveRun((cur) => (cur && cur.id === rid ? { ...cur, ...p, id: rid } : { ...p, id: rid, output: [] }));
+          } else {
+            const rid = p.run_id || p.id;
+            setLiveRun((cur) => (cur && cur.id === rid ? null : cur));
+          }
+        } else if (msg.event === "runner.log" && p.run_id) {
+          setLiveRun((cur) =>
+            cur && cur.id === p.run_id
+              ? { ...cur, output: [...(cur.output || []), stripAnsi(p.line)].slice(-200) }
+              : cur,
+          );
+        } else if (msg.event === "runner.done" && p.run_id) {
+          setLiveRun((cur) => (cur && cur.id === p.run_id ? null : cur));
+        }
+      } catch {
+        /* ignore */
+      }
+    };
+    return () => es.close();
+  }, [to, defaultRecipient, projectId]);
+
+  const stopLiveRun = async () => {
+    if (!liveRun?.id || stoppingRun) return;
+    setStoppingRun(true);
+    try {
+      await api.post(`/api/agents/runner/runs/${liveRun.id}/stop`, {});
+      setLiveRun(null);
+    } catch (e) {
+      toast(L("No se pudo detener la ejecución", "Could not stop run"), e.message, true);
+    } finally {
+      setStoppingRun(false);
+    }
+  };
   const end = useRef(null);
   const listRef = useRef(null);
   const composerRef = useRef(null);
@@ -980,6 +1045,64 @@ export default function Chat({
         }
         return out;
       })()}
+      {liveRun && (
+        <div
+          className="chat-msg"
+          style={{ display: "flex", justifyContent: "flex-start", alignItems: "flex-start", gap: 6, minWidth: 0 }}
+        >
+          <div
+            style={{
+              display: "flex",
+              flexDirection: "column",
+              gap: 6,
+              maxWidth: "86%",
+              minWidth: 220,
+              padding: "9px 12px",
+              borderRadius: "14px 14px 14px 4px",
+              background: "var(--elev)",
+              border: "1px solid rgba(47,182,124,.45)",
+            }}
+          >
+            <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 11.5 }}>
+              <span style={{ width: 7, height: 7, borderRadius: "50%", background: "#2FB67C", flex: "none" }} />
+              <span style={{ fontWeight: 600, color: "var(--fg)" }}>{liveRun.agent}</span>
+              <span style={{ color: "var(--muted)" }}>{L("ejecutando orientación…", "running instruction…")}</span>
+              <button
+                type="button"
+                className="hv"
+                disabled={stoppingRun}
+                onClick={stopLiveRun}
+                style={{
+                  marginLeft: "auto",
+                  padding: "2px 8px",
+                  borderRadius: 5,
+                  border: "1px solid rgba(240,82,82,.45)",
+                  color: "#F05252",
+                  background: "var(--card)",
+                  fontSize: 11,
+                }}
+              >
+                {L("Detener", "Stop")}
+              </button>
+            </div>
+            <pre
+              className="mono"
+              style={{
+                margin: 0,
+                fontSize: 11.5,
+                lineHeight: 1.45,
+                maxHeight: 200,
+                overflowY: "auto",
+                whiteSpace: "pre-wrap",
+                overflowWrap: "anywhere",
+                color: "var(--fg)",
+              }}
+            >
+              {(liveRun.output || []).join("\n") || L("Pensando…", "Thinking…")}
+            </pre>
+          </div>
+        </div>
+      )}
       <div ref={end} />
     </div>
   );
@@ -1261,6 +1384,25 @@ export default function Chat({
             )}
           </div>
 
+          {autoWakeProject && (
+            <span
+              title={L(`Al enviar, ${to} se despertará automáticamente en ${autoWakeProject}`, `On send, ${to} will wake up automatically in ${autoWakeProject}`)}
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 5,
+                fontSize: 11,
+                color: "#2FB67C",
+                padding: "2px 7px",
+                borderRadius: 99,
+                border: "1px solid rgba(47,182,124,.35)",
+                background: "rgba(47,182,124,.08)",
+              }}
+            >
+              <span style={{ width: 6, height: 6, borderRadius: "50%", background: "#2FB67C" }} />
+              {L("Respuesta automática", "Auto-reply")}
+            </span>
+          )}
           <span
             className="mono"
             style={{

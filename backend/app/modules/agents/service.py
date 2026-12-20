@@ -464,12 +464,17 @@ def create_message(conn, *, body: str, sender: str, recipient: str, task_id=None
 
 def post_message(body: MessageIn):
     from app.modules.actions.handlers_service import notify_if_closed
+    from app.modules.agents import runner as _runner
     with session() as conn:
         m = create_message(conn, **body.model_dump())
     publish("message.created", m)
     if m["recipient"] == USER and m["sender"] != USER:
         verb = "te pregunta" if m["kind"] == "question" else "te escribe"
         notify_if_closed("questions", f"{m['sender']} {verb}", m["body"])
+    elif m["sender"] == USER and m["recipient"] not in (USER, "*"):
+        run = _runner.maybe_wake_agent_for_message(m)
+        if run:
+            return {**m, "runner_run_id": run.get("id")}
     return m
 
 

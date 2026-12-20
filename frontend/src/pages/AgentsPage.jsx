@@ -538,6 +538,7 @@ function AgentChatPane({
         body,
         ...extra,
         recipient: recipient || a.name,
+        ...(project && project !== "all" ? { project_id: project } : {}),
         ...(extra?.reply_to ? { kind: "answer" } : {}),
       })
       .then(() =>

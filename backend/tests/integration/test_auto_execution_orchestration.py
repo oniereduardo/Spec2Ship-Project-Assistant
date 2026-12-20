@@ -278,3 +278,39 @@ def test_ca04_commit_barrier_preconditions_escalation_and_commit(client, project
     assert r_done.json()["commit_sha"]
     log = subprocess.run(["git", "-C", str(repo), "log", "-1", "--pretty=%s"], capture_output=True, text=True, check=True)
     assert "feat: cambio v1 aprobado" in log.stdout
+
+
+def test_chat_message_auto_wakes_enabled_agent_and_posts_reply(client, project):
+    pid, _ = project
+    r_cfg = client.put("/api/agents/runner/config", json={
+        "project_id": pid,
+        "agent": "OpenCode",
+        "enabled": True,
+        "command": [sys.executable, "-c", "import sys; print('Respuesta auto: ' + sys.argv[-1])", "{prompt}"],
+    })
+    assert r_cfg.status_code == 200, r_cfg.text
+
+    r_msg = client.post("/api/messages", json={
+        "body": "Hola agente, revisa el estado",
+        "sender": "Usuario",
+        "recipient": "OpenCode",
+        "project_id": pid,
+    })
+    assert r_msg.status_code == 201, r_msg.text
+    sent = r_msg.json()
+    assert sent.get("runner_run_id")
+
+    # Esperar a que termine la ejecución rápida y publique la respuesta en el chat
+    reply = None
+    for _ in range(40):
+        conv = client.get("/api/messages", params={"agent": "OpenCode", "limit": 20}).json()
+        replies = [m for m in conv if m["sender"] == "OpenCode" and m["reply_to"] == sent["id"]]
+        if replies:
+            reply = replies[0]
+            break
+        time.sleep(0.05)
+
+    assert reply is not None
+    assert "Respuesta auto: Hola agente, revisa el estado" in reply["body"]
+    assert reply["kind"] == "answer"
+
