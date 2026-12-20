@@ -1,4 +1,6 @@
 """Capa HTTP (agents): define endpoints FastAPI y delega en `service`."""
+from typing import Literal
+
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
@@ -182,6 +184,25 @@ def memory_first_apply(body: MemoryFirstApplyIn | None = None):
         except Exception as exc:
             results.append({"agent": name, "delivery": delivery, "status": "error", "path": str(target_p), "detail": str(exc)})
     return {"results": results}
+
+
+class AutoconfigApplyIn(BaseModel):
+    agent: str
+    piece: Literal["instructions", "hook", "mcp"]
+
+
+@router.get("/agents/autoconfig/status")
+def agents_autoconfig_status():
+    """Fase 2/3: estado real por agente de instrucciones Memory-First, hook y MCP del orquestador."""
+    from app.modules.agents import autoconfig as _auto
+    return _auto.get_autoconfig_status()
+
+
+@router.post("/agents/autoconfig/apply")
+def agents_autoconfig_apply(body: AutoconfigApplyIn):
+    """Fase 2/3: reaplica una pieza concreta (instructions | hook | mcp) para un agente."""
+    from app.modules.agents import autoconfig as _auto
+    return _auto.reapply_autoconfig_piece(body.agent, body.piece)
 
 
 router.get("/agents/profiles")(_service.list_agent_profiles)

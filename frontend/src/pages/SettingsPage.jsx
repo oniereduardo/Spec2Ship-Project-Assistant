@@ -23,10 +23,8 @@ import {
 } from "@/features/integrations/utils/egress";
 import ApiManagersPanel from "@/features/integrations/components/ApiManagersPanel";
 import OutboundRulesPanel from "@/features/integrations/components/OutboundRulesPanel";
-import AddProjectModal from "@/features/projects/components/AddProjectModal";
-import DeleteProjectModal from "@/features/projects/components/DeleteProjectModal";
+import ConfigureProjectsSection from "@/features/projects/components/ConfigureProjectsSection";
 import TeamRolesPanel from "@/features/projects/components/TeamRolesPanel";
-import ProjectInfoModal from "@/features/projects/components/ProjectInfoModal";
 import { UpdateCard } from "@/features/settings/components/UpdateManager";
 import { DatabaseCard } from "@/features/settings/components/DatabaseCard";
 import { AgentModal, HookPreviewModal } from "@/features/agents/components/AgentModals";
@@ -52,6 +50,7 @@ const LOCAL_URL = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
 
 const TABS = [
   ["general", "General", "General", "gear"],
+  ["configure-projects", "Configurar Proyectos", "Configure Projects", "folder"],
   ["agents", "Conectar agente", "Connect agent", "robot"],
   ["configure-agents", "Configurar agentes", "Configure agents", "code"],
   ["integrations", "Integraciones", "Integrations", "plug"],
@@ -71,6 +70,8 @@ const TABS = [
 const ARG_TO_TAB = {
   general: "general",
   notifications: "general",
+  projects: "configure-projects",
+  "configure-projects": "configure-projects",
   agents: "agents",
   "configure-agents": "configure-agents",
   integrations: "integrations",
@@ -264,6 +265,9 @@ export default function Settings({
               setTheme={setTheme}
             />
           )}
+          {tab === "configure-projects" && (
+            <ConfigureProjectsSection allProjects={allProjects} />
+          )}
           {tab === "agents" && <AgentsSection />}
           {tab === "configure-agents" && (
             <ConfigureAgentsSection goTab={pickTab} />
@@ -387,9 +391,6 @@ function GeneralSection({ allProjects, openOnboarding, theme, setTheme }) {
       : Notification.permission,
   );
   const [testingNotif, setTestingNotif] = useState(false);
-  const [inspectProject, setInspectProject] = useState(null);
-  const [addProjectOpen, setAddProjectOpen] = useState(false);
-  const [deleteProjectTarget, setDeleteProjectTarget] = useState(null);
   const toggleNotif = async () => {
     if (!notif.enabled && perm !== "granted" && perm !== "unsupported") {
       const r = await Notification.requestPermission();
@@ -837,170 +838,6 @@ function GeneralSection({ allProjects, openOnboarding, theme, setTheme }) {
           />
         </CardRow>
       </Card>
-
-      <Card>
-        <CardHead
-          title={L("Proyectos", "Projects")}
-          sub={L(
-            "Ocultar un proyecto lo saca del tablero y de los filtros, no lo borra.",
-            "Hiding a project removes it from the board and filters without deleting it.",
-          )}
-          right={
-            <button
-              type="button"
-              className="hv"
-              onClick={() => setAddProjectOpen(true)}
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: 6,
-                padding: "6px 11px",
-                borderRadius: 7,
-                border: "1px solid var(--line)",
-                fontSize: 12,
-              }}
-            >
-              <Icon name="plus" size={12} stroke={2.2} />
-              {L("Añadir proyecto", "Add project")}
-            </button>
-          }
-        />
-        {allProjects.map((p, i) => {
-          const visible = !hidden.has(p.id);
-          return (
-            <div
-              key={p.id}
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: 12,
-                padding: "11px 18px",
-                borderBottom:
-                  i === allProjects.length - 1 ? 0 : "1px solid var(--line)",
-                flexWrap: "wrap",
-              }}
-            >
-              <button
-                type="button"
-                className="hv"
-                onClick={() => setInspectProject(p)}
-                title={L(
-                  "Ver información y editar imagen del proyecto",
-                  "View project information and edit image",
-                )}
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 10,
-                  flex: 1,
-                  minWidth: 160,
-                  padding: "4px 6px",
-                  margin: "-4px -6px",
-                  borderRadius: 8,
-                  textAlign: "left",
-                }}
-              >
-                <ProjectIcon project={p} size={24} />
-                <span style={{ fontWeight: 500 }} className="trunc">
-                  {p.name}
-                </span>
-              </button>
-              <StackBadges stack={p.stack} size={17} align="right" />
-              <button
-                type="button"
-                className="hv"
-                onClick={() => setInspectProject(p)}
-                style={{
-                  padding: "5px 9px",
-                  borderRadius: 6,
-                  border: "1px solid var(--line)",
-                  fontSize: 11.5,
-                  color: "var(--muted)",
-                }}
-              >
-                {L("Detalles", "Details")}
-              </button>
-              <button
-                type="button"
-                className="hv"
-                onClick={() => setDeleteProjectTarget(p)}
-                title={L(
-                  `Eliminar ${p.name} de Spec2Ship`,
-                  `Delete ${p.name} from Spec2Ship`,
-                )}
-                aria-label={L(
-                  `Eliminar ${p.name}`,
-                  `Delete ${p.name}`,
-                )}
-                style={{
-                  display: "inline-flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  width: 28,
-                  height: 28,
-                  borderRadius: 6,
-                  border: "1px solid rgba(240, 82, 82, 0.35)",
-                  color: "#F05252",
-                }}
-              >
-                <Icon name="trash" size={13} stroke={2} />
-              </button>
-              <Switch
-                on={visible}
-                label={L(
-                  `Mostrar ${p.name} en el panel`,
-                  `Show ${p.name} in dashboard`,
-                )}
-                onToggle={() => {
-                  const next = visible
-                    ? [...hidden, p.id]
-                    : [...hidden].filter((x) => x !== p.id);
-                  save(
-                    { hidden_projects: next },
-                    visible
-                      ? L(
-                          `${p.short} oculto del panel`,
-                          `${p.short} hidden from dashboard`,
-                        )
-                      : L(
-                          `${p.short} visible en el panel`,
-                          `${p.short} visible in dashboard`,
-                        ),
-                  );
-                }}
-              />
-            </div>
-          );
-        })}
-        {!allProjects.length && (
-          <div style={{ padding: 18, color: "var(--muted)" }}>
-            {L(
-              "Aún no hay proyectos registrados.",
-              "No projects registered yet.",
-            )}
-          </div>
-        )}
-      </Card>
-
-      {inspectProject && (
-        <ProjectInfoModal
-          project={inspectProject}
-          onClose={() => setInspectProject(null)}
-        />
-      )}
-      {addProjectOpen && (
-        <AddProjectModal
-          projects={allProjects}
-          onClose={() => setAddProjectOpen(false)}
-        />
-      )}
-      {deleteProjectTarget && (
-        <DeleteProjectModal
-          project={deleteProjectTarget}
-          onClose={() => setDeleteProjectTarget(null)}
-          onDeleted={() => reload?.()}
-        />
-      )}
 
       <Card>
         <CardHead

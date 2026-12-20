@@ -165,6 +165,30 @@ def get_logical_project(logical_project_id: str) -> dict[str, Any]:
     return item
 
 
+def preview_methodology_change(logical_project_id: str, methodology_key: str) -> dict[str, Any]:
+    """Fase 2: lista los archivos `rules/00-methodology.md` que se crearán/actualizarán al cambiar metodología."""
+    if methodology_key not in METHODOLOGY_CATALOG:
+        raise HTTPException(400, f"Metodología desconocida: {methodology_key}")
+    lp = get_logical_project(logical_project_id)
+    mbase = METHODOLOGY_CATALOG[methodology_key]
+    files = []
+    for r in lp.get("repos") or []:
+        f = PROJECTS_DIR / r["id"] / "rules" / "00-methodology.md"
+        files.append({
+            "project_id": r["id"],
+            "project_name": r["name"],
+            "path": str(f),
+            "action": "update" if f.exists() else "create",
+        })
+    return {
+        "logical_project_id": lp["id"],
+        "from_methodology": lp.get("methodology_key") or DEFAULT_METHODOLOGY_KEY,
+        "to_methodology": methodology_key,
+        "methodology_name": mbase["name"],
+        "files": files,
+    }
+
+
 def create_logical_project(body: LogicalProjectIn) -> dict[str, Any]:
     if body.methodology_key not in METHODOLOGY_CATALOG:
         raise HTTPException(400, f"Metodología desconocida: {body.methodology_key}")
