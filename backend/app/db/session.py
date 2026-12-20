@@ -30,6 +30,10 @@ _ENGINES: dict[str, Engine] = {}
 _SERIAL_TABLES = {
     "tasks",
     "task_logs",
+    "task_links",
+    "outbound_rules",
+    "outbound_deliveries",
+    "agent_access_logs",
     "test_runs",
     "qa_reports",
     "messages",

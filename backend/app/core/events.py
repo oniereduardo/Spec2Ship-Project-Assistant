@@ -1,13 +1,16 @@
-"""Bus de eventos en memoria para Server-Sent Events (actualización en vivo de la web)."""
+"""Bus de eventos en memoria para Server-Sent Events (actualización en vivo de la web) y consumidores del servidor."""
 import asyncio
 import json
+import logging
 from contextvars import ContextVar
-from typing import Any
+from typing import Any, Callable
 
 from ..db import now
 
 _subscribers: set[asyncio.Queue] = set()
+_listeners: list[Callable[[str, dict[str, Any]], None]] = []
 _loop: asyncio.AbstractEventLoop | None = None
+_log = logging.getLogger(__name__)
 
 
 def bind_loop(loop: asyncio.AbstractEventLoop) -> None:
@@ -15,9 +18,20 @@ def bind_loop(loop: asyncio.AbstractEventLoop) -> None:
     _loop = loop
 
 
+def add_listener(fn: Callable[[str, dict[str, Any]], None]) -> None:
+    if fn not in _listeners:
+        _listeners.append(fn)
+
+
+def remove_listener(fn: Callable[[str, dict[str, Any]], None]) -> None:
+    if fn in _listeners:
+        _listeners.remove(fn)
+
+
 def publish(event: str, payload: dict[str, Any] | None = None) -> None:
     """Se puede llamar desde endpoints síncronos (hilo del threadpool) o asíncronos."""
-    message = json.dumps({"event": event, "at": now(), "payload": payload or {}}, ensure_ascii=False)
+    data = payload or {}
+    message = json.dumps({"event": event, "at": now(), "payload": data}, ensure_ascii=False)
     for q in list(_subscribers):
         if _loop is None:
             continue
@@ -25,6 +39,11 @@ def publish(event: str, payload: dict[str, Any] | None = None) -> None:
             _loop.call_soon_threadsafe(q.put_nowait, message)
         except (RuntimeError, asyncio.QueueFull):
             pass
+    for fn in list(_listeners):
+        try:
+            fn(event, data)
+        except Exception:  # noqa: BLE001 — un consumidor de salida nunca bloquea el cambio local
+            _log.exception("Error en consumidor de evento %s", event)
 
 
 # Quién hace la petición en curso (cabeceras X-Orchestrator-Client / X-Orchestrator-Agent). Lo fija

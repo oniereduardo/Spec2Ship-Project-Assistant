@@ -14,6 +14,7 @@ import { useConfirm } from '@/shared/components/Confirm'
 import { EdgeForm, NodeForm } from '@/features/memory-graph/components/GraphForms'
 import { ContextPreviewModal } from '@/features/memory-graph/components/ContextPreviewModal'
 import { EnterpriseMemoryGraph } from '@/features/memory-graph/components/EnterpriseMemoryGraph'
+import AgentAccessPanel from '@/features/memory-graph/components/AgentAccessPanel'
 import { createContextRecalculator } from '@/features/memory-graph/utils/contextRecalc'
 import {
   ECOSYSTEM_EDGES,
@@ -110,6 +111,13 @@ const DEFAULT_KIND_FILTER = {
 }
 
 export default function Network({ project, projects, byId, arg, go, setCrumb }) {
+  const [accessOpen, setAccessOpen] = useState(() => {
+    try { return typeof localStorage !== 'undefined' && localStorage.getItem('network-access-open') === '1' } catch { return false }
+  })
+  const toggleAccess = useCallback((next) => {
+    setAccessOpen(next)
+    try { if (typeof localStorage !== 'undefined') localStorage.setItem('network-access-open', next ? '1' : '0') } catch { /* ignore */ }
+  }, [])
   const { lang, en, L } = useT()
   const [form, setForm] = useState(null)
   const [showCtx, setShowCtx] = useState(false)
@@ -358,7 +366,7 @@ export default function Network({ project, projects, byId, arg, go, setCrumb }) 
 
   if (mode === 'neural') {
     return (
-      <>
+      <div className="fill-view" style={{ position: 'relative', display: 'flex', flexDirection: 'column', width: '100%', height: '100%', minHeight: 0, overflow: 'hidden' }}>
         <EnterpriseMemoryGraph
           project={project}
           projects={projects}
@@ -370,6 +378,7 @@ export default function Network({ project, projects, byId, arg, go, setCrumb }) 
           onConnectNode={(nid) => setForm({ kind: 'edge', source: nid })}
           onGoTask={(id) => go('tasks', String(id))}
         />
+        <AgentAccessPanel projectId={project} open={accessOpen} onToggle={toggleAccess} />
         {form?.kind === 'node' && <NodeForm node={form.node} projects={projects} defaultProject={project !== 'all' ? project : undefined} onClose={() => setForm(null)} onSaved={(n) => setSel(n.id)} />}
         {form?.kind === 'edge' && <EdgeForm source={form.source} edge={form.edge} nodes={nodes} pOf={pOf} onClose={() => setForm(null)} onSaved={(e) => setSel(`e:${e.id}`)} />}
         {showCtx && (
@@ -384,11 +393,12 @@ export default function Network({ project, projects, byId, arg, go, setCrumb }) 
             onRecalculate={recalculateContext}
           />
         )}
-      </>
+      </div>
     )
   }
 
   return (
+    <div className="fill-view" style={{ position: 'relative', display: 'flex', flexDirection: 'column', width: '100%', height: '100%', minHeight: 0, overflow: 'hidden' }}>
     <section ref={netRef} onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onWheel={onWheel}
       className="fill-view" style={{ position: 'relative', minHeight: 0, overflow: 'hidden', cursor: dragging ? 'grabbing' : 'grab', backgroundColor: 'transparent', backgroundImage: 'radial-gradient(var(--line) 1.2px, transparent 1.2px)', backgroundSize: `${24 * view.z}px ${24 * view.z}px`, backgroundPosition: `${view.px}px ${view.py}px`, touchAction: 'none' }}>
       <div className={data ? 'net-canvas' : undefined} style={{ position: 'absolute', left: 0, top: 0, width: W, height: H, transformOrigin: '0 0', transform: `translate(${view.px}px, ${view.py}px) scale(${view.z})` }}>
@@ -606,6 +616,8 @@ export default function Network({ project, projects, byId, arg, go, setCrumb }) 
         />
       )}
     </section>
+    <AgentAccessPanel projectId={project} open={accessOpen} onToggle={toggleAccess} />
+    </div>
   )
 }
 
