@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 from pathlib import Path
 
 from app.modules.memory_graph.hybrid_search import hybrid_search_graph
@@ -86,6 +87,6 @@ def test_ca03_hybrid_search_finds_artifact_without_polluting_visual_graph(client
 def test_ca04_cli_orch_artifact_show_registered() -> None:
     """CA-04: bin/orch expone el subcomando `artifact show`."""
     orch_bin = Path(__file__).resolve().parents[3] / "bin" / "orch"
-    proc = subprocess.run([str(orch_bin), "artifact", "show", "--help"], capture_output=True, text=True, check=False)
+    proc = subprocess.run([sys.executable, str(orch_bin), "artifact", "show", "--help"], capture_output=True, text=True, check=False)
     assert proc.returncode == 0, proc.stderr
     assert "name" in proc.stdout and "--general" in proc.stdout

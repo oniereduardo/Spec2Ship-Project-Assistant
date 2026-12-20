@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 from pathlib import Path
 
 from app.core import config as core_config
@@ -83,5 +84,5 @@ def test_ca04_cli_orch_docs_and_skills_registered() -> None:
         ["skills", "list", "--help"],
         ["skills", "show", "--help"],
     ):
-        proc = subprocess.run([str(orch_bin), *args], capture_output=True, text=True, check=False)
+        proc = subprocess.run([sys.executable, str(orch_bin), *args], capture_output=True, text=True, check=False)
         assert proc.returncode == 0, f"{args}: {proc.stderr}"

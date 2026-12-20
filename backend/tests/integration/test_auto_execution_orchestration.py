@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import subprocess
 import sys
 import time
@@ -338,6 +339,7 @@ def test_onboarding_detect_agents_returns_installed_with_capabilities(client):
         assert set(item["capabilities"].keys()) == {"instructions", "hook", "mcp", "runner"}
 
 
+@pytest.mark.skipif(os.name != "posix", reason="Requiere PTY POSIX")
 def test_mcp_check_inbox_and_reply_inbox_with_pty_bridge(client, project):
     pid, _ = project
     assert profiles.runner_mode("Freebuff CLI") == "pty"

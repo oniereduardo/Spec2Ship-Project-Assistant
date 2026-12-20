@@ -51,7 +51,7 @@ def _meta(p: Path) -> dict:
     except OSError:
         pass
     st = p.stat()
-    return {"path": str(rel), "name": p.name, "title": title, "scope": scope, "project_id": project,
+    return {"path": rel.as_posix(), "name": p.name, "title": title, "scope": scope, "project_id": project,
             "size": st.st_size, "modified_at": datetime.fromtimestamp(st.st_mtime, timezone.utc).isoformat()}
 
 
