@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api, setBaseUrl } from "@/core/api";
 import { useData, useLive, useToast } from "@/core/live";
 import { useSettings } from "@/core/settings";
@@ -1431,10 +1431,18 @@ function ConfigureAgentsSection({ goTab }) {
   );
   const { data: roleData } = useData("/api/agents/roles", ["agent"]);
   const [hookModal, setHookModal] = useState(null);
+  const [openAgent, setOpenAgent] = useState(null);
+  const openAgentInit = useRef(false);
   const toast = useToast();
   const confirm = useConfirm();
 
   const configured = (data?.agents ?? []).filter((a) => a.configured !== false);
+  useEffect(() => {
+    if (!openAgentInit.current && configured.length > 0) {
+      openAgentInit.current = true;
+      setOpenAgent(configured[0].name);
+    }
+  }, [configured]);
   const profiles = profData?.profiles ?? [];
   const strategies = profData?.strategies ?? [
     "claude-json",
@@ -1541,14 +1549,17 @@ function ConfigureAgentsSection({ goTab }) {
 
   return (
     <>
-      {configured.map((a, idx) => (
+      {configured.map((a) => (
         <AgentConfigCard
           key={a.name}
           agent={a}
           profiles={profiles}
           strategies={strategies}
           roleCatalog={roleCatalog}
-          defaultOpen={idx === 0}
+          open={openAgent === a.name}
+          onToggle={() =>
+            setOpenAgent((cur) => (cur === a.name ? null : a.name))
+          }
           onReload={() => {
             reload();
             reloadProfiles();
@@ -1575,7 +1586,9 @@ function AgentConfigCard({
   profiles,
   strategies,
   roleCatalog,
-  defaultOpen,
+  defaultOpen = false,
+  open: openProp,
+  onToggle,
   onReload,
   onOpenHook,
   onRemove,
@@ -1583,7 +1596,9 @@ function AgentConfigCard({
   const { en, L } = useT();
   const toast = useToast();
   const confirm = useConfirm();
-  const [open, setOpen] = useState(defaultOpen);
+  const [localOpen, setLocalOpen] = useState(defaultOpen);
+  const open = openProp !== undefined ? openProp : localOpen;
+  const toggleOpen = () => (onToggle ? onToggle() : setLocalOpen((v) => !v));
   const [roles, setRoles] = useState(agent.roles ?? []);
   const [color, setColor] = useState(agent.color || "#8B93A1");
   const [enabled, setEnabled] = useState(agent.enabled !== false);
@@ -1836,7 +1851,7 @@ function AgentConfigCard({
       >
         <button
           type="button"
-          onClick={() => setOpen((v) => !v)}
+          onClick={toggleOpen}
           aria-expanded={open}
           style={{
             flex: 1,
@@ -3241,12 +3256,16 @@ function ReportDesignSection() {
 function CollapsibleIntegrationCard({
   item,
   defaultOpen = false,
+  open: openProp,
+  onToggle,
   sub,
   right,
   children,
 }) {
   const { L } = useT();
-  const [open, setOpen] = useState(defaultOpen);
+  const [localOpen, setLocalOpen] = useState(defaultOpen);
+  const open = openProp !== undefined ? openProp : localOpen;
+  const toggleOpen = () => (onToggle ? onToggle() : setLocalOpen((v) => !v));
   const ok = item.status !== "error";
   return (
     <Card>
@@ -3261,7 +3280,7 @@ function CollapsibleIntegrationCard({
       >
         <button
           type="button"
-          onClick={() => setOpen((v) => !v)}
+          onClick={toggleOpen}
           aria-expanded={open}
           style={{
             flex: 1,
@@ -3343,10 +3362,18 @@ function ConfigureIntegrationsSection({ goTab, allProjects = [] }) {
   const { data: ints, reload: reloadInts } = useData("/api/integrations", [
     "integration",
   ]);
+  const [openId, setOpenId] = useState(null);
+  const openInit = useRef(false);
   const toast = useToast();
   const confirm = useConfirm();
 
   const configuredList = (ints?.integrations ?? []).filter((i) => i.configured);
+  useEffect(() => {
+    if (!openInit.current && configuredList.length > 0) {
+      openInit.current = true;
+      setOpenId(configuredList[0].id);
+    }
+  }, [configuredList]);
 
   const testOne = async (item) => {
     try {
@@ -3462,14 +3489,18 @@ function ConfigureIntegrationsSection({ goTab, allProjects = [] }) {
 
   return (
     <>
-      {configuredList.map((item, idx) => {
+      {configuredList.map((item) => {
         const provider = item.provider || item.id;
+        const isOpen = openId === item.id;
+        const toggle = () =>
+          setOpenId((cur) => (cur === item.id ? null : item.id));
         if (provider === "gitlab" || provider === "github") {
           return (
             <GitConnectionConfigCard
               key={item.id}
               item={item}
-              defaultOpen={idx === 0}
+              open={isOpen}
+              onToggle={toggle}
               onSaved={reloadInts}
               onTest={testOne}
               onRemove={removeOne}
@@ -3482,7 +3513,8 @@ function ConfigureIntegrationsSection({ goTab, allProjects = [] }) {
               key={item.id}
               item={item}
               allProjects={allProjects}
-              defaultOpen={idx === 0}
+              open={isOpen}
+              onToggle={toggle}
               onSaved={reloadInts}
               onTest={testOne}
               onRemove={removeOne}
@@ -3493,7 +3525,8 @@ function ConfigureIntegrationsSection({ goTab, allProjects = [] }) {
           <ProviderConfigCard
             key={item.id}
             item={item}
-            defaultOpen={idx === 0}
+            open={isOpen}
+            onToggle={toggle}
             onSaved={reloadInts}
             onTest={testOne}
             onRemove={removeOne}
@@ -3507,6 +3540,8 @@ function ConfigureIntegrationsSection({ goTab, allProjects = [] }) {
 function GitConnectionConfigCard({
   item,
   defaultOpen,
+  open,
+  onToggle,
   onSaved,
   onTest,
   onRemove,
@@ -3632,6 +3667,8 @@ function GitConnectionConfigCard({
     <CollapsibleIntegrationCard
       item={item}
       defaultOpen={defaultOpen}
+      open={open}
+      onToggle={onToggle}
       sub={
         item.egress && item.egress.mode !== "system"
           ? `${item.url} · ${routeSummary(item.egress, L)}`
@@ -3868,6 +3905,8 @@ function BasecampConfigCard({
   item,
   allProjects = [],
   defaultOpen,
+  open,
+  onToggle,
   onSaved,
   onTest,
   onRemove,
@@ -4014,6 +4053,8 @@ function BasecampConfigCard({
     <CollapsibleIntegrationCard
       item={item}
       defaultOpen={defaultOpen}
+      open={open}
+      onToggle={onToggle}
       sub={L(
         "Project ID, Vault ID (carpeta de documentación), configuración por proyecto y reglas de publicación.",
         "Project ID, Vault ID (documentation folder), per-project mapping, and publishing rules.",
@@ -4665,7 +4706,7 @@ function BasecampConfigCard({
   );
 }
 
-function ProviderConfigCard({ item, defaultOpen, onSaved, onTest, onRemove }) {
+function ProviderConfigCard({ item, defaultOpen, open, onToggle, onSaved, onTest, onRemove }) {
   const { L } = useT();
   const toast = useToast();
   const provider = item.provider || item.id;
@@ -4716,6 +4757,8 @@ function ProviderConfigCard({ item, defaultOpen, onSaved, onTest, onRemove }) {
     <CollapsibleIntegrationCard
       item={item}
       defaultOpen={defaultOpen}
+      open={open}
+      onToggle={onToggle}
       sub={item.url || item.desc}
       right={
         <>
