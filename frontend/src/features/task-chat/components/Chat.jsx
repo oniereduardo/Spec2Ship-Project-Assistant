@@ -14,7 +14,7 @@ const stripAnsi = (s = "") => String(s).replace(ANSI_RE, "");
 
 const ARTIFACT_LINE_RE = /^\[(?:Artefacto adjunto|Attached artifact):\s*(.+?)\s*\|\s*([^\s|]+)\s*(?:\|\s*(.+?))?\]$/;
 
-const READ_DELAY_MS = 2500; // S2S-112: tiempo a la vista antes de marcar un mensaje como leído
+const READ_DELAY_MS = 1000; // S2S-112: tiempo a la vista antes de marcar un mensaje como leído
 
 function parseMessageBody(body = "") {
   const lines = String(body || "").split("\n");
@@ -451,9 +451,29 @@ export default function Chat({
   }, [runnerCfg, to, projectId]);
 
   useEffect(() => {
-    if (typeof EventSource === "undefined") return undefined;
     const watchAgent = to && to !== "*" && to !== "Usuario" ? to : defaultRecipient;
-    if (!watchAgent || watchAgent === "*" || watchAgent === "Usuario") return undefined;
+    if (!watchAgent || watchAgent === "*" || watchAgent === "Usuario") {
+      setLiveRun(null);
+      return undefined;
+    }
+    let cancelled = false;
+    // Hidratar ejecución en curso al abrir o reabrir el chat para no perder el indicador «Pensando»
+    api
+      .get(`/api/agents/runner/runs?limit=20`)
+      .then((res) => {
+        if (cancelled) return;
+        const list = Array.isArray(res?.runs) ? res.runs : [];
+        const active = list.find(
+          (r) =>
+            r.agent === watchAgent &&
+            (r.status === "running" || r.status === "stopping") &&
+            (!projectId || !r.project_id || r.project_id === projectId),
+        );
+        setLiveRun(active ? { ...active, id: active.id } : null);
+      })
+      .catch(() => {});
+
+    if (typeof EventSource === "undefined") return () => { cancelled = true; };
     const es = new EventSource(eventsUrl());
     es.onmessage = (e) => {
       try {
@@ -461,19 +481,13 @@ export default function Chat({
         const p = msg.payload || {};
         if ((msg.event === "runner.status" || msg.event === "agent_run.updated") && p.agent === watchAgent) {
           if (projectId && p.project_id && p.project_id !== projectId) return;
-          if (p.status === "running") {
+          if (p.status === "running" || p.status === "stopping") {
             const rid = p.run_id || p.id;
-            setLiveRun((cur) => (cur && cur.id === rid ? { ...cur, ...p, id: rid } : { ...p, id: rid, output: [] }));
+            setLiveRun((cur) => (cur && cur.id === rid ? { ...cur, ...p, id: rid } : { ...p, id: rid }));
           } else {
             const rid = p.run_id || p.id;
             setLiveRun((cur) => (cur && cur.id === rid ? null : cur));
           }
-        } else if (msg.event === "runner.log" && p.run_id) {
-          setLiveRun((cur) =>
-            cur && cur.id === p.run_id
-              ? { ...cur, output: [...(cur.output || []), stripAnsi(p.line)].slice(-200) }
-              : cur,
-          );
         } else if (msg.event === "runner.done" && p.run_id) {
           setLiveRun((cur) => (cur && cur.id === p.run_id ? null : cur));
         } else if (msg.event === "runner.error" && p.agent === watchAgent && p.message) {
@@ -488,7 +502,10 @@ export default function Chat({
         /* ignore */
       }
     };
-    return () => es.close();
+    return () => {
+      cancelled = true;
+      es.close();
+    };
   }, [to, defaultRecipient, projectId]);
 
   const stopLiveRun = async () => {
@@ -623,7 +640,11 @@ export default function Chat({
       (entries) => {
         for (const e of entries) {
           const id = Number(e.target.dataset.unreadId);
-          if (e.isIntersecting && e.intersectionRatio >= 0.5) {
+          const minVisiblePx = Math.min(120, ((e.rootBounds?.height) || 300) * 0.35);
+          const visibleEnough =
+            e.isIntersecting &&
+            (e.intersectionRatio >= 0.5 || e.intersectionRect.height >= minVisiblePx);
+          if (visibleEnough) {
             if (timers.has(id) || readSent.current.has(id)) continue;
             timers.set(id, setTimeout(() => {
               timers.delete(id);
@@ -636,7 +657,7 @@ export default function Chat({
           }
         }
       },
-      { root: fill ? listRef.current : null, threshold: [0, 0.5] },
+      { root: fill ? listRef.current : null, threshold: [0, 0.1, 0.5] },
     );
     listRef.current?.querySelectorAll("[data-unread-id]").forEach((el) => io.observe(el));
     return () => io.disconnect();
@@ -1092,58 +1113,45 @@ export default function Chat({
       {liveRun && (
         <div
           className="chat-msg"
-          style={{ display: "flex", justifyContent: "flex-start", alignItems: "flex-start", gap: 6, minWidth: 0 }}
+          aria-live="polite"
+          aria-label={L(`${liveRun.agent} está pensando`, `${liveRun.agent} is thinking`)}
+          style={{ display: "flex", justifyContent: "flex-start", alignItems: "center", gap: 8, minWidth: 0 }}
         >
           <div
             style={{
-              display: "flex",
-              flexDirection: "column",
-              gap: 6,
-              maxWidth: "86%",
-              minWidth: 220,
-              padding: "9px 12px",
-              borderRadius: "14px 14px 14px 4px",
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 10,
+              padding: "10px 14px",
+              borderRadius: "16px 16px 16px 4px",
               background: "var(--elev)",
-              border: "1px solid rgba(47,182,124,.45)",
+              border: "1px solid var(--line)",
             }}
           >
-            <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 11.5 }}>
-              <span style={{ width: 7, height: 7, borderRadius: "50%", background: "#2FB67C", flex: "none" }} />
-              <span style={{ fontWeight: 600, color: "var(--fg)" }}>{liveRun.agent}</span>
-              <span style={{ color: "var(--muted)" }}>{L("ejecutando orientación…", "running instruction…")}</span>
-              <button
-                type="button"
-                className="hv"
-                disabled={stoppingRun}
-                onClick={stopLiveRun}
-                style={{
-                  marginLeft: "auto",
-                  padding: "2px 8px",
-                  borderRadius: 5,
-                  border: "1px solid rgba(240,82,82,.45)",
-                  color: "#F05252",
-                  background: "var(--card)",
-                  fontSize: 11,
-                }}
-              >
-                {L("Detener", "Stop")}
-              </button>
-            </div>
-            <pre
-              className="mono"
+            <span className="typing-dots" aria-hidden="true">
+              <span />
+              <span />
+              <span />
+            </span>
+            <button
+              type="button"
+              className="hv"
+              disabled={stoppingRun}
+              onClick={stopLiveRun}
+              title={L("Cancelar respuesta", "Cancel response")}
+              aria-label={L("Cancelar respuesta", "Cancel response")}
               style={{
-                margin: 0,
-                fontSize: 11.5,
-                lineHeight: 1.45,
-                maxHeight: 200,
-                overflowY: "auto",
-                whiteSpace: "pre-wrap",
-                overflowWrap: "anywhere",
-                color: "var(--fg)",
+                padding: "1px 6px",
+                borderRadius: 999,
+                border: "1px solid var(--line)",
+                color: "var(--muted)",
+                background: "transparent",
+                fontSize: 11,
+                lineHeight: 1.4,
               }}
             >
-              {(liveRun.output || []).join("\n") || L("Pensando…", "Thinking…")}
-            </pre>
+              ×
+            </button>
           </div>
         </div>
       )}

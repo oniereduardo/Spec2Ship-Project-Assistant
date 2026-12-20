@@ -28,7 +28,7 @@ PROFILE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,40}$")
 DEFAULT_RUNNER_COMMANDS: dict[str, list[str]] = {
     "Antigravity": ["agy", "-p", "{prompt}"],
     "Claude Code": ["claude", "-p", "{prompt}"],
-    "OpenCode": ["opencode", "run", "{prompt}"],
+    "OpenCode": ["opencode", "run", "--format", "json", "{prompt}"],
     "GitHub Copilot": ["copilot", "-p", "{prompt}"],
     "Gemini CLI": ["gemini", "-p", "{prompt}"],
     "Codex CLI": ["codex", "exec", "{prompt}"],

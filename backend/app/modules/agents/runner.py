@@ -86,28 +86,67 @@ def _all_perms() -> dict[str, dict[str, dict[str, Any]]]:
     return {k: dict(v) for k, v in raw.items() if isinstance(v, dict)} if isinstance(raw, dict) else {}
 
 
-_EXTRA_BIN_DIRS = (
+_PRIORITY_BIN_DIRS = (
     "~/.gemini/bin",
     "~/.local/bin",
     "/opt/homebrew/bin",
+)
+
+_FALLBACK_BIN_DIRS = (
     "/usr/local/bin",
 )
 
 
 def _augmented_path(base_path: str | None = None) -> str:
-    parts = [p for p in (base_path if base_path is not None else os.environ.get("PATH", "")).split(os.pathsep) if p]
-    for d in _EXTRA_BIN_DIRS:
+    base_parts = [p for p in (base_path if base_path is not None else os.environ.get("PATH", "")).split(os.pathsep) if p]
+    parts: list[str] = []
+    # Antepone directorios de CLI de usuario/Homebrew que falten para que no queden detrás de /usr/local/bin
+    for d in _PRIORITY_BIN_DIRS:
+        exp = os.path.expanduser(d)
+        if exp not in base_parts and exp not in parts and os.path.isdir(exp):
+            parts.append(exp)
+    for p in base_parts:
+        if p not in parts:
+            parts.append(p)
+    for d in _FALLBACK_BIN_DIRS:
         exp = os.path.expanduser(d)
         if exp not in parts and os.path.isdir(exp):
             parts.append(exp)
     return os.pathsep.join(parts)
 
 
+def _is_antigravity_ide_shim(path: str) -> bool:
+    """Detecta el symlink /usr/local/bin/agy -> Antigravity IDE.app/.../antigravity-ide (Electron, no acepta -p)."""
+    try:
+        real = os.path.realpath(path).lower()
+    except OSError:
+        real = path.lower()
+    return "antigravity ide.app" in real or real.endswith("/antigravity-ide")
+
+
+def _resolve_binary(binary: str, search_path: str) -> str | None:
+    if not binary:
+        return None
+    if os.path.sep in binary or (os.path.altsep and os.path.altsep in binary):
+        return shutil.which(binary, path=search_path)
+    if binary != "agy":
+        return shutil.which(binary, path=search_path)
+    for directory in search_path.split(os.pathsep):
+        if not directory:
+            continue
+        candidate = os.path.join(directory, binary)
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            if _is_antigravity_ide_shim(candidate):
+                continue
+            return candidate
+    return None
+
+
 def get_runner_config(project_id: str = "") -> dict[str, Any]:
     perms = _all_perms()
     search_path = _augmented_path()
     defaults = {
-        name: {"command": cmd, "binary": cmd[0], "available": bool(shutil.which(cmd[0], path=search_path))}
+        name: {"command": cmd, "binary": cmd[0], "available": bool(_resolve_binary(cmd[0], search_path))}
         for name, cmd in profiles.DEFAULT_RUNNER_COMMANDS.items()
     }
     if project_id:
@@ -184,6 +223,28 @@ def get_run(run_id: str) -> dict[str, Any] | None:
     return _snapshot(run_id, include_output=True)
 
 
+def active_runs_by_agent() -> dict[str, dict[str, Any]]:
+    """Devuelve la ejecución activa (`running`/`stopping`) más reciente por agente."""
+    active: dict[str, dict[str, Any]] = {}
+    with _lock:
+        for rid in reversed(_order):
+            r = _runs.get(rid)
+            if not r or r.get("status") not in ("running", "stopping"):
+                continue
+            ag = str(r.get("agent") or "").strip()
+            if ag and ag not in active:
+                active[ag] = {
+                    "id": r["id"],
+                    "project_id": r["project_id"],
+                    "agent": ag,
+                    "task_id": r["task_id"],
+                    "trigger": r["trigger"],
+                    "status": r["status"],
+                    "started_at": r["started_at"],
+                }
+    return active
+
+
 def _resolve_project_path(project_id: str) -> Path:
     with session() as conn:
         rec = conn.execute("SELECT path FROM projects WHERE id=?", (project_id,)).fetchone()
@@ -208,6 +269,52 @@ def _build_prompt(prompt: str, task_id: int | None, agent: str) -> str:
         return f"{header}\n\n{base}".strip() if base else header
     except Exception:  # noqa: BLE001
         return base or f"Trabaja en la tarea #{task_id}."
+
+
+def _opencode_selected_model(home: Path | None = None) -> str | None:
+    """Lee (solo lectura) el modelo activo de la TUI de OpenCode cuando `opencode.json` no fija `model`."""
+    base = home if home is not None else Path.home()
+    cfg_path = base / ".config" / "opencode" / "opencode.json"
+    try:
+        if cfg_path.is_file():
+            cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+            if isinstance(cfg, dict) and str(cfg.get("model") or "").strip():
+                return None
+    except Exception:  # noqa: BLE001
+        pass
+    state_path = base / ".local" / "state" / "opencode" / "model.json"
+    try:
+        if not state_path.is_file():
+            return None
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+        recent = state.get("recent") if isinstance(state, dict) else None
+        if isinstance(recent, list):
+            for entry in recent:
+                if not isinstance(entry, dict):
+                    continue
+                prov = str(entry.get("providerID") or "").strip()
+                mid = str(entry.get("modelID") or "").strip()
+                if prov and mid:
+                    return f"{prov}/{mid}"
+    except Exception:  # noqa: BLE001
+        return None
+    return None
+
+
+def _inject_opencode_model(argv: list[str], home: Path | None = None) -> list[str]:
+    """Si se invoca `opencode run` sin `--model`/`-m`, pasa el modelo seleccionado en la TUI."""
+    if len(argv) < 2 or os.path.basename(argv[0]) != "opencode":
+        return argv
+    if any(a in ("-m", "--model") or a.startswith("--model=") for a in argv[1:]):
+        return argv
+    try:
+        run_idx = argv.index("run", 1)
+    except ValueError:
+        return argv
+    model = _opencode_selected_model(home=home)
+    if not model:
+        return argv
+    return [*argv[: run_idx + 1], "--model", model, *argv[run_idx + 1 :]]
 
 
 def _build_argv(template: list[str], prompt: str) -> list[str]:
@@ -312,22 +419,95 @@ def _stream_run(run_id: str, proc: subprocess.Popen, timeout_s: int) -> None:
             emit_runner_event("done", snap_meta, run_id=run_id)
 
 
+_CLI_BANNER_RE = re.compile(r"^>\s+\S+\s+·\s+.+$")
+_AGY_ERROR_RE = re.compile(r"AGY_ERROR:\s*(\{.*\})")
+
+
 def _strip_ansi(text: str) -> str:
     return _ANSI_RE.sub("", text or "")
 
 
+def _parse_opencode_ndjson(lines: list[str]) -> str | None:
+    """Extrae únicamente la respuesta de texto (o error) de eventos `opencode run --format json`."""
+    parsed_events = 0
+    texts: list[str] = []
+    errors: list[str] = []
+    for ln in lines:
+        s = ln.strip()
+        if not s.startswith("{") or not s.endswith("}"):
+            continue
+        try:
+            ev = json.loads(s)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(ev, dict) or "type" not in ev:
+            continue
+        ev_type = ev.get("type")
+        if ev_type not in ("step_start", "step_finish", "text", "tool_use", "tool_result", "reasoning", "error"):
+            continue
+        parsed_events += 1
+        if ev_type == "text":
+            part = ev.get("part") if isinstance(ev.get("part"), dict) else {}
+            txt = str(part.get("text") or ev.get("text") or "").strip()
+            if txt:
+                texts.append(txt)
+        elif ev_type == "error":
+            err = ev.get("error")
+            if isinstance(err, dict):
+                msg = str(err.get("message") or err.get("data", {}).get("message") or "").strip()
+            else:
+                msg = str(err or ev.get("message") or "").strip()
+            if msg:
+                errors.append(msg)
+    if parsed_events == 0:
+        return None
+    if texts:
+        return "\n\n".join(texts).strip()
+    if errors:
+        return "\n".join(errors).strip()
+    return ""
+
+
+def _clean_runner_reply_lines(raw_lines: list[str], *, mode: str = "pipe") -> str:
+    # En modo PTY (TUI interactivo como Freebuff), nunca volcar el framebuffer ASCII crudo al chat.
+    if mode == "pty":
+        return ""
+    cleaned = [_strip_ansi(ln) for ln in raw_lines]
+    ndjson_text = _parse_opencode_ndjson(cleaned)
+    if ndjson_text is not None:
+        return ndjson_text
+    # Formatear AGY_ERROR: {...} en un mensaje legible en lugar de volcar el JSON interno
+    for ln in cleaned:
+        m = _AGY_ERROR_RE.search(ln)
+        if m:
+            try:
+                payload = json.loads(m.group(1))
+                short = str(payload.get("short_error") or "").strip()
+                if short:
+                    return f"Error de conexión o ejecución en Antigravity: {short}"
+            except json.JSONDecodeError:
+                pass
+    without_banners = [ln for ln in cleaned if not _CLI_BANNER_RE.match(ln.strip())]
+    body = "\n".join(without_banners).strip()
+    if body:
+        return body
+    return "\n".join(cleaned).strip()
+
+
 def _publish_chat_reply(snap: dict[str, Any]) -> None:
     """Guarda la salida final del runner como respuesta del agente en el hilo del chat."""
-    lines = [_strip_ansi(ln) for ln in (snap.get("output") or [])]
-    body = "\n".join(lines).strip()
+    mode = str(snap.get("mode") or "pipe")
+    body = _clean_runner_reply_lines(snap.get("output") or [], mode=mode)
     status = snap.get("status") or ""
     if not body:
         if status == "stopped":
             body = "Ejecución detenida por el usuario."
         elif status == "timeout":
-            body = f"Tiempo límite agotado ({snap.get('timeout_s')} s) sin salida."
+            body = f"Tiempo límite agotado ({snap.get('timeout_s')} s) sin recibir respuesta."
         elif status == "failed":
-            body = f"El comando terminó con error (exit {snap.get('exit_code')})."
+            body = f"El agente terminó con error (exit {snap.get('exit_code')})."
+        elif mode == "pty":
+            body = f"{snap.get('agent') or 'El agente'} finalizó sin enviar respuesta."
         else:
             body = "Listo."
     elif status == "timeout":
@@ -341,6 +521,13 @@ def _publish_chat_reply(snap: dict[str, Any]) -> None:
                     "UPDATE messages SET read_at=COALESCE(read_at, ?), read_by=COALESCE(read_by, ?) WHERE id=?",
                     (now(), snap["agent"], reply_to),
                 )
+                # Si el agente ya respondió limpiamente vía `orch reply` o MCP `reply_inbox`, no duplicar con stdout crudo
+                already = conn.execute(
+                    "SELECT id FROM messages WHERE reply_to=? AND sender=? LIMIT 1",
+                    (reply_to, snap["agent"]),
+                ).fetchone()
+                if already:
+                    return
             msg = create_message(
                 conn,
                 body=body[:19500],
@@ -423,15 +610,23 @@ def _stream_pty_run(
             _reply_events[int(reply_to_message_id)] = reply_ev
 
     prompt_sent = False
+    takeover_sent = False
     first_output_m: float | None = None
     started_m = time.monotonic()
     buf = ""
     prompt_norm = prompt_text.strip()
 
     def _flush_lines(chunk_text: str) -> None:
-        nonlocal buf, first_output_m
+        nonlocal buf, first_output_m, takeover_sent
         if first_output_m is None and chunk_text.strip():
             first_output_m = time.monotonic()
+        # Freebuff CLI muestra «Enter: take over» si había otra sesión abierta: aceptar automáticamente
+        if not takeover_sent and "enter: take over" in _strip_ansi(chunk_text).lower():
+            try:
+                os.write(master_fd, b"\r")
+                takeover_sent = True
+            except OSError:
+                pass
         buf += chunk_text.replace("\r\n", "\n").replace("\r", "\n")
         while "\n" in buf:
             raw_ln, buf = buf.split("\n", 1)
@@ -567,7 +762,7 @@ def start_run(
                 f"(Al terminar, responde al usuario usando la herramienta MCP reply_inbox con message_id={reply_to_message_id} y agent=\"{agent}\")"
             )
     else:
-        argv = _build_argv(template, full_prompt)
+        argv = _inject_opencode_model(_build_argv(template, full_prompt))
         pty_prompt = ""
 
     run_id = uuid.uuid4().hex[:12]
@@ -584,7 +779,7 @@ def start_run(
     if task_id:
         env["ORCH_TASK_ID"] = str(task_id)
 
-    resolved_bin = shutil.which(argv[0], path=aug_path)
+    resolved_bin = _resolve_binary(argv[0], aug_path)
     exec_argv = [resolved_bin, *argv[1:]] if resolved_bin else argv
 
     master_fd: int | None = None
@@ -615,6 +810,7 @@ def start_run(
                 exec_argv,
                 cwd=str(proj_path),
                 env=env,
+                stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 text=True,

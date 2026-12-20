@@ -115,10 +115,26 @@ def _presence(age: Optional[int]) -> str:
 
 # ---------------------------------------------------------------- agentes
 def list_agents():
+    from app.modules.agents import runner as _runner
     cfg = settings.load()
     disabled = set(cfg.get("disabled_agents", []))
+    active_runs = _runner.active_runs_by_agent()
+    runner_cfg = _runner.get_runner_config()
+    runner_defaults = runner_cfg.get("defaults") or {}
+    runner_perms = runner_cfg.get("permissions") or {}
     with session() as conn:
-        seen = {r["name"]: r for r in rows(conn.execute("SELECT * FROM agents"))}
+        seen: dict[str, dict] = {}
+        for r in rows(conn.execute("SELECT * FROM agents")):
+            canon = _canonical_agent_name(r["name"]) or r["name"]
+            prev = seen.get(canon)
+            if not prev:
+                seen[canon] = {**r, "name": canon}
+            else:
+                if (r.get("last_seen") or "") > (prev.get("last_seen") or ""):
+                    prev["last_seen"] = r["last_seen"]
+                    if r.get("last_project"):
+                        prev["last_project"] = r["last_project"]
+                prev["requests"] = int(prev.get("requests") or 0) + int(r.get("requests") or 0)
         conf = {a["name"]: a for a in configured()}
         names = [n for n in dict.fromkeys(list(conf) + sorted(seen)) if n not in INTERNAL_AGENTS]
         last_handoff = row(conn.execute(
@@ -153,8 +169,18 @@ def list_agents():
             recent = rows(conn.execute(
                 "SELECT l.message, l.kind, l.level, l.created_at, l.project_id, t.code, t.id task_id FROM task_logs l "
                 "LEFT JOIN tasks t ON t.id=l.task_id WHERE l.agent=? ORDER BY l.created_at DESC, l.id DESC LIMIT 6", (name,)))
+            active_run = active_runs.get(name)
+            runner_ready = bool((runner_defaults.get(name) or {}).get("available")) and any(
+                bool((pmap or {}).get(name, {}).get("enabled"))
+                for pmap in runner_perms.values()
+                if isinstance(pmap, dict)
+            )
+            base_presence = _presence(age)
+            eff_presence = "thinking" if active_run else ("online" if (base_presence == "online" or runner_ready) else base_presence)
             out.append({
-                "name": name, "enabled": name not in disabled, "presence": _presence(age), "last_seen": s["last_seen"] if s else None,
+                "name": name, "enabled": name not in disabled, "presence": eff_presence,
+                "working": bool(active_run), "active_run": active_run, "runner_ready": runner_ready,
+                "last_seen": s["last_seen"] if s else None,
                 # S2S-108: estado para la asignación automática (activo · inactivo · deshabilitado)
                 "state": "disabled" if name in disabled else ("active" if age is not None and age < ACTIVE_WINDOW_S else "inactive"),
                 "last_seen_age_s": age, "last_project": s["last_project"] if s else None, "requests": s["requests"] if s else 0,

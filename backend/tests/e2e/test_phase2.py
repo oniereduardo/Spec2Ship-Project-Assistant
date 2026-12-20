@@ -51,7 +51,7 @@ def test_opencode_plugin_matches_installed_version(monkeypatch):
     v2 = hooks.opencode_plugin("OpenCode", 2)
     assert "export default {" in v2 and 'id: "spec2ship.orch-inbox"' in v2 and "setup(api)" in v2
     assert 'api.session.hook("context"' in v2 and "location?.directory" in v2 and "experimental.chat" not in v2
-    assert "api.session.synthetic(" in v2 and "resume: false" in v2  # visible en el chat, sin lanzar otra respuesta
+    assert "ctx.system.push(" in v2 and "api.session.synthetic(" not in v2  # no crear sintéticos que cuelgan `opencode run`
     v1 = hooks.opencode_plugin("OpenCode", 1)
     assert "experimental.chat.system.transform" in v1 and "export default OrchInboxPlugin" in v1
     monkeypatch.setattr(hooks.shutil, "which", lambda _: None)

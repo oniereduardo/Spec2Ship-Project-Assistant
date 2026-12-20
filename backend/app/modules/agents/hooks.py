@@ -130,16 +130,8 @@ export default {
       if (!Array.isArray(ctx?.system)) return;
       const text = fetchInbox((await sessionDir(api, cache, ctx.sessionID)) || process.cwd());
       if (!text) return;
-      // El modelo lo recibe en este turno…
+      // El modelo lo recibe en este turno sin crear mensajes sintéticos que bloquean `opencode run`.
       ctx.system.push({ type: "text", text });
-      // …y queda visible en el chat como mensaje de la sesión (sin lanzar otra respuesta).
-      if (ctx.sessionID && api.session?.synthetic) {
-        try {
-          Promise.resolve(api.session.synthetic({
-            sessionID: ctx.sessionID, text, description: "📬 Buzón de Spec2Ship", resume: false,
-          })).catch(() => {});
-        } catch {}
-      }
     });
   },
 };
