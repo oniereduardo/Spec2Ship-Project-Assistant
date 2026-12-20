@@ -150,11 +150,13 @@ export function AgentModal({
           delivery: finalDelivery,
         });
       }
-      if (
-        mode === "auto" &&
-        installNow &&
-        AUTO_DELIVERY_TYPES.has(finalDelivery)
-      ) {
+      const selectedProfile = profiles.find((p) => p.id === finalDelivery);
+      const supportsAutoHook = Boolean(
+        selectedProfile
+          ? selectedProfile.hook_file && selectedProfile.hook_strategy && selectedProfile.hook_strategy !== "none"
+          : AUTO_DELIVERY_TYPES.has(finalDelivery),
+      );
+      if (mode === "auto" && installNow && supportsAutoHook) {
         try {
           await api.post(
             `/api/agents/config/${encodeURIComponent(saved.name)}/hook`,

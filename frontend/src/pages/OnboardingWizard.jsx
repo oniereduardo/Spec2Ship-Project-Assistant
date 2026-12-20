@@ -676,24 +676,35 @@ export default function Onboarding({
           ),
         );
         const collectedWarnings = [];
+        const acRes = await api.get("/api/agents/autoconfig/status").catch(() => ({ agents: [] }));
+        const acByName = new Map(
+          (acRes?.agents ?? []).map((item) => [String(item.agent || "").toLowerCase(), item]),
+        );
         for (const ag of agentsCfg) {
           if (!ag.name || ag.delivery === "manual" || ag.delivery === "none")
             continue;
-          try {
-            await api.post(
-              `/api/agents/config/${encodeURIComponent(ag.name)}/instructions`,
-              { action: "install", confirm: true },
-            );
-          } catch (err) {
-            collectedWarnings.push(`${ag.name} (instrucciones): ${err.message}`);
+          const st = acByName.get(ag.name.toLowerCase());
+          const canInstructions = st ? st.instructions?.status !== "manual" : true;
+          const canHook = st ? st.hook?.status !== "manual" : false;
+          if (canInstructions) {
+            try {
+              await api.post(
+                `/api/agents/config/${encodeURIComponent(ag.name)}/instructions`,
+                { action: "install", confirm: true },
+              );
+            } catch (err) {
+              collectedWarnings.push(`${ag.name} (instrucciones): ${err.message}`);
+            }
           }
-          try {
-            await api.post(`/api/agents/config/${encodeURIComponent(ag.name)}/hook`, {
-              action: "install",
-              confirm: true,
-            });
-          } catch (err) {
-            collectedWarnings.push(`${ag.name} (hook): ${err.message}`);
+          if (canHook) {
+            try {
+              await api.post(`/api/agents/config/${encodeURIComponent(ag.name)}/hook`, {
+                action: "install",
+                confirm: true,
+              });
+            } catch (err) {
+              collectedWarnings.push(`${ag.name} (hook): ${err.message}`);
+            }
           }
         }
         try {
