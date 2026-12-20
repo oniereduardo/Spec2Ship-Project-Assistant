@@ -24,18 +24,38 @@ from app.core.config import ORCH_ROOT
 VALID_STRATEGIES = ("claude-json", "antigravity-json", "cursor-json", "copilot-json", "opencode-plugin", "shell-hook", "none")
 PROFILE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,40}$")
 
-# S2S-105: comandos CLI no interactivos por defecto para el ejecutor de agentes (desactivado por defecto)
+# S2S-105 / #1177: comandos CLI no interactivos por defecto para el ejecutor de agentes (desactivado por defecto)
 DEFAULT_RUNNER_COMMANDS: dict[str, list[str]] = {
     "Claude Code": ["claude", "-p", "{prompt}"],
     "OpenCode": ["opencode", "run", "{prompt}"],
+    "GitHub Copilot": ["copilot", "-p", "{prompt}"],
     "Gemini CLI": ["gemini", "-p", "{prompt}"],
     "Codex CLI": ["codex", "exec", "{prompt}"],
+    "Kilo CLI": ["kilo", "run", "{prompt}"],
+    "Freebuff CLI": ["freebuff", "--trust-agents", "{prompt}"],
+}
+
+# Metadatos de adaptadores CLI (#1177): archivos de configuración del usuario respetados en solo lectura
+RUNNER_ADAPTERS: dict[str, dict[str, Any]] = {
+    "Claude Code": {"command": DEFAULT_RUNNER_COMMANDS["Claude Code"], "readonly_configs": ["~/.claude/settings.json"]},
+    "OpenCode": {"command": DEFAULT_RUNNER_COMMANDS["OpenCode"], "readonly_configs": ["~/.config/opencode/opencode.json"]},
+    "GitHub Copilot": {"command": DEFAULT_RUNNER_COMMANDS["GitHub Copilot"], "readonly_configs": ["~/.copilot/config.json"]},
+    "Gemini CLI": {"command": DEFAULT_RUNNER_COMMANDS["Gemini CLI"], "readonly_configs": ["~/.gemini/settings.json"]},
+    "Codex CLI": {"command": DEFAULT_RUNNER_COMMANDS["Codex CLI"], "readonly_configs": ["~/.codex/config.toml"]},
+    "Kilo CLI": {"command": DEFAULT_RUNNER_COMMANDS["Kilo CLI"], "readonly_configs": ["~/.config/kilo/kilo.jsonc"]},
+    "Freebuff CLI": {"command": DEFAULT_RUNNER_COMMANDS["Freebuff CLI"], "readonly_configs": ["mcp.json", "~/.freebuff/mcp.json"]},
 }
 
 
 def default_runner_command(agent_name: str) -> list[str]:
     """Devuelve el comando CLI no interactivo por defecto para un agente (lista vacía si no admite modo headless)."""
     return list(DEFAULT_RUNNER_COMMANDS.get((agent_name or "").strip(), []))
+
+
+def runner_adapter_info(agent_name: str) -> dict[str, Any] | None:
+    """Devuelve la ficha del adaptador CLI headless si existe."""
+    info = RUNNER_ADAPTERS.get((agent_name or "").strip())
+    return dict(info) if info else None
 
 BUILTIN_PROFILES: dict[str, dict[str, Any]] = {
     "claude-hook": {
@@ -135,6 +155,30 @@ BUILTIN_PROFILES: dict[str, dict[str, Any]] = {
         "hook_flag": "=copilot",
         "instructions_file": "~/.copilot/copilot-instructions.md",
         "detect_files": ["~/.copilot/hooks/orch-inbox.json"],
+        "builtin": True,
+    },
+    "kilo-cli": {
+        "id": "kilo-cli",
+        "name": "Kilo CLI",
+        "role": "Implementación autónoma y refactorización",
+        "color": "#F59E0B",
+        "hook_file": None,
+        "hook_strategy": "none",
+        "hook_flag": "=plain",
+        "instructions_file": None,
+        "detect_files": ["~/.config/kilo/kilo.jsonc"],
+        "builtin": True,
+    },
+    "freebuff-cli": {
+        "id": "freebuff-cli",
+        "name": "Freebuff CLI",
+        "role": "Autoejecución multi-agente CLI",
+        "color": "#8B5CF6",
+        "hook_file": None,
+        "hook_strategy": "none",
+        "hook_flag": "=plain",
+        "instructions_file": None,
+        "detect_files": ["~/.freebuff/mcp.json"],
         "builtin": True,
     },
 }

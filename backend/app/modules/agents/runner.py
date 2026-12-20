@@ -7,15 +7,19 @@ Reglas de seguridad:
 """
 from __future__ import annotations
 
+import asyncio
+import json
 import os
+import queue
 import shutil
+import signal
 import subprocess
 import threading
 import time
 import uuid
 from collections import deque
 from pathlib import Path
-from typing import Any
+from typing import Any, AsyncIterator, Literal
 
 from app.core import events, settings
 from app.db import now
@@ -26,11 +30,33 @@ DEFAULT_TIMEOUT_S = 300
 MAX_TIMEOUT_S = 1800
 MAX_OUTPUT_LINES = 400
 MAX_RUNS_HISTORY = 50
+DEFAULT_HEARTBEAT_S = 15.0
+
+RunnerEventType = Literal["status", "log", "reservation", "review", "barrier", "error", "done"]
 
 _lock = threading.Lock()
 _runs: dict[str, dict[str, Any]] = {}
 _procs: dict[str, subprocess.Popen] = {}
 _order: deque[str] = deque(maxlen=MAX_RUNS_HISTORY)
+_run_subscribers: dict[str, list[queue.Queue]] = {}
+
+
+def emit_runner_event(event_type: RunnerEventType, payload: dict[str, Any], *, run_id: str | None = None) -> dict[str, Any]:
+    """Emite un evento tipado del orquestador en el bus SSE global (`/api/events`) y en suscriptores del `run_id`."""
+    data = {"type": event_type, "ts": now(), **payload}
+    if run_id and "run_id" not in data:
+        data["run_id"] = run_id
+    events.publish(f"runner.{event_type}", data)
+    rid = data.get("run_id")
+    if rid:
+        with _lock:
+            subs = list(_run_subscribers.get(str(rid), []))
+        for q in subs:
+            try:
+                q.put_nowait((event_type, data))
+            except queue.Full:
+                pass
+    return data
 
 
 # ───────────────────────── configuración y permisos (CA-03) ─────────────────────────
@@ -161,8 +187,24 @@ def _build_argv(template: list[str], prompt: str) -> list[str]:
 
 
 def _terminate_proc(proc: subprocess.Popen) -> None:
+    """Termina todo el grupo de procesos (`killpg`) para evitar subprocesos huérfanos (#1177 CA-01)."""
     if proc.poll() is not None:
         return
+    if os.name == "posix":
+        try:
+            pgid = os.getpgid(proc.pid)
+            os.killpg(pgid, signal.SIGTERM)
+            proc.wait(timeout=2.0)
+            return
+        except ProcessLookupError:
+            return
+        except Exception:  # noqa: BLE001
+            try:
+                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+                proc.wait(timeout=1.0)
+                return
+            except Exception:  # noqa: BLE001
+                pass
     try:
         proc.terminate()
         proc.wait(timeout=2.0)
@@ -198,8 +240,9 @@ def _stream_run(run_id: str, proc: subprocess.Popen, timeout_s: int) -> None:
                 if r is not None:
                     r["output"].append(line)
             events.publish("agent_run.output", {"run_id": run_id, "line": line})
-    except Exception:  # noqa: BLE001
-        pass
+            emit_runner_event("log", {"run_id": run_id, "line": line}, run_id=run_id)
+    except Exception as exc:  # noqa: BLE001
+        emit_runner_event("error", {"run_id": run_id, "message": str(exc)}, run_id=run_id)
     finally:
         rc = proc.wait()
         with _lock:
@@ -219,6 +262,13 @@ def _stream_run(run_id: str, proc: subprocess.Popen, timeout_s: int) -> None:
         snap = _snapshot(run_id, include_output=False)
         if snap:
             events.publish("agent_run.updated", snap)
+            if snap["status"] in ("failed", "timeout"):
+                emit_runner_event(
+                    "error",
+                    {"run_id": run_id, "status": snap["status"], "exit_code": rc},
+                    run_id=run_id,
+                )
+            emit_runner_event("done", snap, run_id=run_id)
 
 
 def start_run(
@@ -245,7 +295,14 @@ def start_run(
     full_prompt = _build_prompt(prompt, task_id, agent)
     argv = _build_argv(template, full_prompt)
 
-    env = {**os.environ, "ORCH_AGENT": agent, "ORCH_PROJECT": project_id}
+    run_id = uuid.uuid4().hex[:12]
+    env = {
+        **os.environ,
+        "ORCH_AGENT": agent,
+        "X_ORCH_AGENT": agent,
+        "ORCH_PROJECT": project_id,
+        "ORCH_RUN_ID": run_id,
+    }
     if task_id:
         env["ORCH_TASK_ID"] = str(task_id)
 
@@ -258,11 +315,11 @@ def start_run(
             stderr=subprocess.STDOUT,
             text=True,
             bufsize=1,
+            start_new_session=(os.name == "posix"),
         )
     except FileNotFoundError as exc:
         raise RuntimeError(f"No se encontró el ejecutable «{argv[0]}» en este equipo") from exc
 
-    run_id = uuid.uuid4().hex[:12]
     rec = {
         "id": run_id,
         "project_id": project_id,
@@ -285,6 +342,7 @@ def start_run(
     snap = _snapshot(run_id, include_output=False)
     if snap:
         events.publish("agent_run.updated", snap)
+        emit_runner_event("status", snap, run_id=run_id)
     threading.Thread(target=_stream_run, args=(run_id, proc, eff_timeout), name=f"agent-run-{run_id}", daemon=True).start()
     return _snapshot(run_id, include_output=True) or {}
 
@@ -299,4 +357,71 @@ def stop_run(run_id: str) -> dict[str, Any]:
             r["status"] = "stopping"
     if proc is not None:
         _terminate_proc(proc)
-    return _snapshot(run_id, include_output=True) or {}
+    snap = _snapshot(run_id, include_output=True) or {}
+    emit_runner_event("status", {k: v for k, v in snap.items() if k != "output"}, run_id=run_id)
+    return snap
+
+
+async def stream_run_events(
+    run_id: str,
+    *,
+    heartbeat_s: float = DEFAULT_HEARTBEAT_S,
+    stop_on_disconnect: bool = False,
+) -> AsyncIterator[str]:
+    """Generador SSE para `GET /api/agents/runner/{run_id}/stream` (#1177 CA-01).
+
+    Emite eventos tipados (`status`, `log`, `reservation`, `review`, `barrier`, `error`, `done`)
+    con heartbeat cada `heartbeat_s` s y limpieza garantizada (`killpg` vía `stop_run`) si `stop_on_disconnect=True`.
+    """
+    snap = _snapshot(run_id, include_output=True)
+    if not snap:
+        raise KeyError(f"Ejecución «{run_id}» no encontrada")
+
+    sub_q: queue.Queue = queue.Queue(maxsize=500)
+    with _lock:
+        _run_subscribers.setdefault(run_id, []).append(sub_q)
+
+    def _fmt(ev_type: str, data: dict[str, Any]) -> str:
+        return f"event: {ev_type}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+    finished_states = {"completed", "failed", "stopped", "timeout"}
+    try:
+        header = {k: v for k, v in snap.items() if k != "output"}
+        yield _fmt("status", {"type": "status", "run_id": run_id, **header})
+        for line in snap.get("output") or []:
+            yield _fmt("log", {"type": "log", "run_id": run_id, "line": line})
+        if snap.get("status") in finished_states:
+            yield _fmt("done", {"type": "done", "run_id": run_id, **header})
+            return
+
+        last_hb = time.monotonic()
+        hb_interval = max(0.05, float(heartbeat_s))
+        while True:
+            try:
+                ev_type, data = await asyncio.to_thread(sub_q.get, True, min(0.5, hb_interval))
+                yield _fmt(ev_type, data)
+                last_hb = time.monotonic()
+                if ev_type == "done":
+                    return
+            except queue.Empty:
+                cur = _snapshot(run_id, include_output=False)
+                if cur and cur.get("status") in finished_states:
+                    yield _fmt("done", {"type": "done", "run_id": run_id, **cur})
+                    return
+                if time.monotonic() - last_hb >= hb_interval:
+                    yield ": heartbeat\n\n"
+                    last_hb = time.monotonic()
+    except (asyncio.CancelledError, GeneratorExit):
+        if stop_on_disconnect:
+            try:
+                stop_run(run_id)
+            except KeyError:
+                pass
+        raise
+    finally:
+        with _lock:
+            subs = _run_subscribers.get(run_id)
+            if subs and sub_q in subs:
+                subs.remove(sub_q)
+            if subs == []:
+                _run_subscribers.pop(run_id, None)

@@ -2,8 +2,11 @@
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from . import commit_barrier as _barrier
+from . import review_cycle as _review_cycle
 from . import runner as _runner
 from . import service as _service
 from .service import (
@@ -103,6 +106,146 @@ def start_runner_run(body: RunnerStartIn):
 def stop_runner_run(run_id: str):
     try:
         return _runner.stop_run(run_id)
+    except KeyError as e:
+        raise HTTPException(404, str(e))
+
+
+@router.get("/agents/runner/{run_id}/stream")
+async def stream_runner_run(run_id: str, heartbeat_s: float = 15.0, stop_on_disconnect: bool = False):
+    """#1177 CA-01: stream SSE tipado por ejecución con heartbeat cada 15 s y killpg opcional al desconectar."""
+    if not _runner.get_run(run_id):
+        raise HTTPException(404, "Ejecución no encontrada")
+    return StreamingResponse(
+        _runner.stream_run_events(run_id, heartbeat_s=heartbeat_s, stop_on_disconnect=stop_on_disconnect),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+# ── #1177 Fase 3: ciclo de revisión cruzada entre agentes ───────────────────
+
+class ReviewCycleCreateIn(BaseModel):
+    project_id: str
+    author: str
+    reviewer: str
+    task_id: int | None = None
+    batch_id: str = ""
+    max_iterations: int = _review_cycle.MAX_REVIEW_ITERATIONS
+
+
+class ReviewNoteIn(BaseModel):
+    notes: str = ""
+
+
+class ReviewVerdictIn(BaseModel):
+    decision: Literal["APPROVED", "CHANGES_REQUESTED"]
+    notes: str = ""
+
+
+@router.get("/agents/review-cycles")
+def list_review_cycles(project_id: str = "", batch_id: str = ""):
+    return {"cycles": _review_cycle.list_cycles(project_id=project_id, batch_id=batch_id)}
+
+
+@router.post("/agents/review-cycles", status_code=201)
+def create_review_cycle(body: ReviewCycleCreateIn):
+    try:
+        return _review_cycle.create_cycle(**body.model_dump())
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@router.post("/agents/review-cycles/{cycle_id}/submit")
+def submit_review_cycle(cycle_id: str, body: ReviewNoteIn | None = None):
+    try:
+        return _review_cycle.submit_for_review(cycle_id, notes=(body.notes if body else ""))
+    except KeyError as e:
+        raise HTTPException(404, str(e))
+    except ValueError as e:
+        raise HTTPException(409, str(e))
+
+
+@router.post("/agents/review-cycles/{cycle_id}/start-review")
+def start_review_cycle(cycle_id: str):
+    try:
+        return _review_cycle.start_review(cycle_id)
+    except KeyError as e:
+        raise HTTPException(404, str(e))
+    except ValueError as e:
+        raise HTTPException(409, str(e))
+
+
+@router.post("/agents/review-cycles/{cycle_id}/resume")
+def resume_review_cycle(cycle_id: str, body: ReviewNoteIn | None = None):
+    try:
+        return _review_cycle.resume_working(cycle_id, notes=(body.notes if body else ""))
+    except KeyError as e:
+        raise HTTPException(404, str(e))
+    except ValueError as e:
+        raise HTTPException(409, str(e))
+
+
+@router.post("/agents/review-cycles/{cycle_id}/verdict")
+def verdict_review_cycle(cycle_id: str, body: ReviewVerdictIn):
+    try:
+        return _review_cycle.record_verdict(cycle_id, decision=body.decision, notes=body.notes)
+    except KeyError as e:
+        raise HTTPException(404, str(e))
+    except ValueError as e:
+        raise HTTPException(409, str(e))
+
+
+# ── #1177 Fase 4: barrera de commit compartida ──────────────────────────────
+
+class CommitBarrierCreateIn(BaseModel):
+    project_id: str
+    batch_id: str = ""
+    commit_message: str = Field(min_length=1, max_length=500)
+    agent: str = "Antigravity"
+    task_id: int | None = None
+    test_command: list[str] = Field(default_factory=list)
+    files: list[str] = Field(default_factory=list)
+    require_human_confirmation: bool = False
+    repo_path: str = ""
+
+
+@router.get("/agents/commit-barriers")
+def list_commit_barriers(project_id: str = ""):
+    return {"barriers": _barrier.list_barriers(project_id=project_id)}
+
+
+@router.post("/agents/commit-barriers", status_code=201)
+def create_commit_barrier(body: CommitBarrierCreateIn):
+    try:
+        return _barrier.create_barrier(**body.model_dump())
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@router.post("/agents/commit-barriers/{barrier_id}/execute")
+def execute_commit_barrier(barrier_id: str):
+    try:
+        return _barrier.execute_barrier(barrier_id, confirm=False)
+    except KeyError as e:
+        raise HTTPException(404, str(e))
+    except ValueError as e:
+        raise HTTPException(409, str(e))
+
+
+@router.post("/agents/commit-barriers/{barrier_id}/confirm")
+def confirm_commit_barrier(barrier_id: str):
+    try:
+        return _barrier.execute_barrier(barrier_id, confirm=True)
+    except KeyError as e:
+        raise HTTPException(404, str(e))
+    except ValueError as e:
+        raise HTTPException(409, str(e))
+
+
+@router.post("/agents/commit-barriers/{barrier_id}/stop")
+def stop_commit_barrier(barrier_id: str):
+    try:
+        return _barrier.stop_barrier(barrier_id)
     except KeyError as e:
         raise HTTPException(404, str(e))
 
