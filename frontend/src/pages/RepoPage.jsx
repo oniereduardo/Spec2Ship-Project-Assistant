@@ -7,7 +7,10 @@ import { splitCommitSubject } from '@/shared/utils/commitTasks'
 import Icon, { Spinner } from '@/shared/components/Icons'
 import { GlassTabs } from '@/shared/components/Form'
 import { ErrorLine } from '@/shared/components/Shared'
+import { usePanelSession } from '@/shared/components/PairBrowser'
 import { safeLink } from '@/features/integrations/utils/tls'
+import RepoCommitPanel from '@/features/integrations/components/RepoCommitPanel'
+import { pushButtonState } from '@/features/integrations/utils/repoCommit'
 
 const PIPE = {
   success: ['correcto', 'passed', '#2FB67C'],
@@ -19,7 +22,6 @@ const PIPE = {
   created: ['creado', 'created', '#8B93A1'],
   manual: ['manual', 'manual', '#D29922'],
 }
-const CHANGE = { modified: ['M', '#4C8DFF'], staged: ['S', '#2FB67C'], untracked: ['N', '#D29922'] }
 
 const PROVIDER_META = {
   gitlab: { name: 'GitLab', color: '#E24329', prTitleEs: 'Merge requests', prTitleEn: 'Merge requests', prPrefix: '!', pipeTitleEs: 'Pipelines', pipeTitleEn: 'Pipelines', openEs: 'Abrir en GitLab', openEn: 'Open in GitLab' },
@@ -35,11 +37,13 @@ export default function Repo({ project, projects, byId, go, setCrumb }) {
   const p = byId[sel]
   useEffect(() => { setCrumb(`${L('repositorio', 'repository')} / ${p?.name ?? '—'}`) }, [p, setCrumb, en]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  const { data: r, error } = useData(sel ? `/api/repo/${sel}` : null, ['repo', 'task'])
+  const { data: r, error, reload: reloadRepo } = useData(sel ? `/api/repo/${sel}` : null, ['repo', 'task'])
   const { data: host, reload: reloadHost } = useData(sel ? `/api/repo/${sel}/hosting` : null, ['repo', 'settings', 'integration'])
   const { data: ints, reload: reloadInts } = useData('/api/integrations', ['integration'])
+  const panelSession = usePanelSession()
   const toast = useToast()
   const [fetching, setFetching] = useState(false)
+  const [pushing, setPushing] = useState(false)
   const [refreshingHost, setRefreshingHost] = useState(false)
   const gitConns = (ints?.integrations ?? []).filter((i) => i.provider)
   const commitAnimation = useListEntryAnimation(r?.commits, (c) => c.hash, Boolean(r))
@@ -58,8 +62,29 @@ export default function Repo({ project, projects, byId, go, setCrumb }) {
 
   const fetchNow = async () => {
     setFetching(true)
-    try { await api.post(`/api/repo/${sel}/fetch`); toast(L('Repositorio actualizado', 'Repository updated'), 'git fetch --all --prune'); reloadHost() }
+    try { await api.post(`/api/repo/${sel}/fetch`); toast(L('Repositorio actualizado', 'Repository updated'), 'git fetch --all --prune'); reloadRepo(); reloadHost() }
     catch (e) { toast(L('No se pudo traer los cambios', 'Fetch failed'), e.message, true) } finally { setFetching(false) }
+  }
+  const pushNow = async () => {
+    if (!panelSession.paired) {
+      toast(
+        L('Navegador sin emparejar', 'Browser not paired'),
+        L('Empareja este navegador con el panel para subir cambios al remoto.', 'Pair this browser with the panel to push changes to the remote.'),
+        true,
+      )
+      return
+    }
+    setPushing(true)
+    try {
+      const res = await api.post(`/api/repo/${sel}/push`, { set_upstream: !r?.upstream })
+      toast(L(`Cambios subidos a ${res.upstream}`, `Pushed to ${res.upstream}`), res.branch)
+      reloadRepo()
+      reloadHost()
+    } catch (e) {
+      toast(L('No se pudo subir al remoto', 'Push failed'), e.message, true)
+    } finally {
+      setPushing(false)
+    }
   }
   const refreshHost = async () => {
     setRefreshingHost(true)
@@ -74,6 +99,7 @@ export default function Repo({ project, projects, byId, go, setCrumb }) {
 
   const provider = host?.provider ?? r?.provider ?? null
   const pm = provider ? PROVIDER_META[provider] : null
+  const pushState = pushButtonState(r)
   const isInvalidKey = Boolean(host?.error && /inv[aá]lid|no es v[aá]lid|caduc[oó]|permiso|expired|token/i.test(host.error))
   const isConnError = Boolean(host?.error && provider && !isInvalidKey)
 
@@ -151,6 +177,43 @@ export default function Repo({ project, projects, byId, go, setCrumb }) {
             <span aria-hidden="true" style={{ flex: 'none', lineHeight: 1 }}>↗</span>
           </a>
         )}
+        {pushState.visible && (
+          <button
+            type="button"
+            className="btnp"
+            onClick={pushNow}
+            disabled={pushing || !pushState.enabled || !panelSession.paired}
+            title={
+              !panelSession.paired
+                ? L('Empareja este navegador con el panel para subir cambios', 'Pair this browser with the panel to push changes')
+                : pushState.isPublish
+                  ? L('Publica esta rama local en el remoto (git push -u)', 'Publish this local branch to the remote (git push -u)')
+                  : L('Subir commits locales al remoto (git push)', 'Push local commits to the remote (git push)')
+            }
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 6,
+              padding: '6px 12px',
+              borderRadius: 7,
+              background: pushState.enabled && panelSession.paired ? 'var(--acc)' : 'var(--elev)',
+              color: pushState.enabled && panelSession.paired ? 'var(--accfg)' : 'var(--muted)',
+              border: '1px solid var(--line)',
+              fontWeight: 500,
+              fontSize: 12.5,
+              opacity: pushState.enabled && panelSession.paired ? 1 : 0.7,
+            }}
+          >
+            {pushing ? <Spinner size={12} /> : <span aria-hidden="true">↑</span>}
+            {pushing
+              ? L('Subiendo…', 'Pushing…')
+              : pushState.isPublish
+                ? L('Publicar rama', 'Publish branch')
+                : pushState.count > 0
+                  ? L(`Subir cambios (${pushState.count})`, `Push changes (${pushState.count})`)
+                  : L('Subir cambios', 'Push changes')}
+          </button>
+        )}
         <button type="button" className="hv" onClick={fetchNow} disabled={fetching || !r} title={L('git fetch --all --prune (no cambia tus archivos)', 'git fetch --all --prune (does not modify working files)')} style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '6px 12px', borderRadius: 7, border: '1px solid var(--line)', fontSize: 12.5 }}>
           <Icon name="refresh" size={13} />{fetching ? L('Consultando…', 'Fetching…') : L('Traer novedades', 'Fetch updates')}
         </button>
@@ -158,20 +221,15 @@ export default function Repo({ project, projects, byId, go, setCrumb }) {
 
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(380px, 1fr))', gap: 12, alignItems: 'start' }}>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12, minWidth: 0 }}>
-          <div style={listCard}>
-            <H n={r?.changes.length}>{L('Cambios sin commitear', 'Uncommitted changes')}</H>
-            <div className="repo-list-body">
-              {!r ? <div className="skel" style={{ height: 60 }} /> : r.changes.length ? (
-                r.changes.map((c) => (
-                  <span key={c.path} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '3px 0' }} title={`${c.code} ${c.path}`}>
-                    <span className="mono" style={{ width: 16, height: 16, borderRadius: 4, display: 'grid', placeItems: 'center', fontSize: 10, fontWeight: 600, background: tint(CHANGE[c.kind][1], 0.16), color: CHANGE[c.kind][1], flex: 'none' }}>{CHANGE[c.kind][0]}</span>
-                    <span className="mono trunc" style={{ fontSize: 11.5 }}>{c.path}</span>
-                  </span>
-                ))
-              ) : <EmptyList icon="check" title={L('Sin cambios locales', 'No local changes')} description={L('El árbol de trabajo está limpio.', 'The working tree is clean.')} />}
-            </div>
-            {r?.changes.length > 0 && <span className="mono" style={{ fontSize: 10.5, color: 'var(--muted)' }}>{L('M modificado · S preparado · N nuevo', 'M modified · S staged · N untracked')}</span>}
-          </div>
+          <RepoCommitPanel
+            projectId={sel}
+            repo={r}
+            panelSession={panelSession}
+            card={card}
+            H={H}
+            onCommitted={reloadRepo}
+            onPushed={() => { reloadRepo(); reloadHost() }}
+          />
 
           <div style={listCard}>
             <H n={r?.commits.length}>{L('Commits recientes', 'Recent commits')} · {r?.branch}</H>

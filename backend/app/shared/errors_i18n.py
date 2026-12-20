@@ -91,6 +91,27 @@ EXACT = {
     "La clave no tiene permiso suficiente": "The token does not have enough permissions",
     "No se encontró la cuenta o la dirección": "The account or the address was not found",
     "git fetch falló": "git fetch failed",
+    "git commit falló": "git commit failed",
+    "git push falló": "git push failed",
+    "Hacer commit solo se puede desde un navegador emparejado con el panel":
+        "Committing is only possible from a browser paired with the panel",
+    "Subir cambios al remoto solo se puede desde un navegador emparejado con el panel":
+        "Pushing to the remote is only possible from a browser paired with the panel",
+    "Ruta de archivo no válida": "Invalid file path",
+    "No se pudo leer el archivo solicitado": "Could not read the requested file",
+    "Escribe un mensaje para el commit": "Enter a commit message",
+    "Selecciona al menos un archivo para hacer commit": "Select at least one file to commit",
+    "git add tardó demasiado": "git add timed out",
+    "No se pudieron preparar los archivos": "Could not stage the selected files",
+    "git commit tardó demasiado": "git commit timed out",
+    "El repositorio no tiene ningún remoto configurado": "This repository has no remote configured",
+    "No se puede subir en estado detached HEAD; selecciona una rama primero":
+        "Cannot push in detached HEAD state; check out a branch first",
+    "Nombre de remoto no válido": "Invalid remote name",
+    "El servidor git no respondió en 60 s (revisa tu red: VPN, proxy o cortafuegos)":
+        "The git server did not respond within 60 s (check your network: VPN, proxy or firewall)",
+    "El remoto tiene cambios más nuevos (non-fast-forward). Trae e integra los cambios antes de subir.":
+        "The remote has newer changes (non-fast-forward). Fetch and integrate them before pushing.",
     "Ruta de salida no válida": "Invalid route",
     "Elige una red del equipo": "Choose a network on this computer",
     "Escribe solo el nombre o la IP del proxy, sin http://, ruta ni usuario":
@@ -240,6 +261,9 @@ EXACT = {
 TEMPLATES = [
     ("{} solo se confirma desde un navegador emparejado con el panel (Acciones › Ejecutar); un agente no puede autoconfirmarla",
      "{0} can only be confirmed from a browser paired with the panel (Actions › Run); an agent cannot confirm it by itself"),
+    ("El remoto «{}» no existe en este repositorio", "Remote “{0}” does not exist in this repository"),
+    ("No se pudo autenticar con el remoto usando las credenciales Git del equipo: {}",
+     "Could not authenticate with the remote using your local Git credentials: {0}"),
     ("Código incorrecto; quedan {} intentos", "Wrong code; {0} attempts left"),
     ("PostgreSQL rechaza la contraseña de «{}»", "PostgreSQL rejected the password for “{0}”"),
     ("PostgreSQL no responde en localhost:{}: comprueba que su servicio está arrancado",

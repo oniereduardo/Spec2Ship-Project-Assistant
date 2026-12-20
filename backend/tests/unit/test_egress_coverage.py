@@ -54,7 +54,7 @@ def test_network_git_only_in_repo_fetch_with_the_route_env() -> None:
                     continue
                 words = {e.value for e in c.args[0].elts if isinstance(e, ast.Constant) and isinstance(e.value, str)}
                 if words & NETWORK_GIT:
-                    assert path.name == "repo_service.py" and f.name == "repo_fetch", \
-                        f"{path.name}:{c.lineno}: git con red fuera de repo_fetch ({sorted(words & NETWORK_GIT)})"
+                    assert path.name == "repo_service.py" and f.name in ("repo_fetch", "repo_push"), \
+                        f"{path.name}:{c.lineno}: git con red fuera de repo_fetch/repo_push ({sorted(words & NETWORK_GIT)})"
                     assert any(k.arg == "env" for k in c.keywords), f"{path.name}:{c.lineno}: git sin el entorno de la ruta"
         assert funcs is not None
