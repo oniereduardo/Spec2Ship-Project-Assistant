@@ -709,7 +709,7 @@ describe('English UI coverage across all views and components', () => {
     )
     assert.match(hookEn, /Remove automatic delivery/)
 
-    // 2. Disponible para agentes con perfil compatible o personalizado (custom preset)
+    // 2. Modal de agente en ES y EN (copy de comunicación actualizado)
     const customPreset = { id: 'custom', name: 'CustomBot', role: '', color: '#8B93A1', autoDelivery: null }
     const agentModalEs = extractVisibleAndAccessibleStrings(
       renderWithProviders(
@@ -723,7 +723,8 @@ describe('English UI coverage across all views and components', () => {
         { language: 'es' },
       ),
     )
-    assert.match(agentModalEs, /Disponible para agentes con perfil compatible o personalizado/)
+    assert.match(agentModalEs, /¿Cómo se comunica con Spec2Ship\?/)
+    assert.match(agentModalEs, /No recibe mensajes\. Solo aparece en el tablero y filtros\./)
 
     const agentModalEn = extractVisibleAndAccessibleStrings(
       renderWithProviders(
@@ -737,7 +738,8 @@ describe('English UI coverage across all views and components', () => {
         { language: 'en' },
       ),
     )
-    assert.match(agentModalEn, /Available for agents with a supported or custom profile/)
+    assert.match(agentModalEn, /How does it communicate with Spec2Ship\?/)
+    assert.match(agentModalEn, /Does not receive messages\. Only appears on the board and filters\./)
 
     // 3. Se hace una copia automática al día y se guardan las 14 últimas
     const backupEs = extractVisibleAndAccessibleStrings(
