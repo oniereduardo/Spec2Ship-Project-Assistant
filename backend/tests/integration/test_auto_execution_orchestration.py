@@ -9,8 +9,16 @@ import uuid
 
 import pytest
 
+from app.core import settings
 from app.modules.agents import commit_barrier, profiles, review_cycle
 from app.modules.tasks.file_locks import lock_manager, safe_posix_path
+
+
+@pytest.fixture(autouse=True)
+def _restore_runner_permissions():
+    prev = settings.load().get("agent_runner_permissions")
+    yield
+    settings.update({"agent_runner_permissions": prev or {}})
 
 
 @pytest.fixture
