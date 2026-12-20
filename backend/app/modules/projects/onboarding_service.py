@@ -155,11 +155,6 @@ def detect_agents():
                 if _has_vscode_ext(installed_exts, ext):
                     evidence = f"Extensión {ext}"
                     break
-        if not evidence:
-            for rel in spec.get("paths") or []:
-                if Path(rel).expanduser().exists():
-                    evidence = rel
-                    break
 
         found = bool(evidence)
         checks[key] = found
