@@ -2121,74 +2121,94 @@ function AgentConfigCard({
                   "Automatic hook & instructions",
                 )}
               </span>
-              <div
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  gap: 10,
-                  flexWrap: "wrap",
-                  padding: "10px 12px",
-                  borderRadius: 9,
-                  background: "var(--bg)",
-                  border: "1px solid var(--line)",
-                }}
-              >
-                <div
-                  style={{ display: "flex", flexDirection: "column", gap: 2 }}
-                >
-                  <span style={{ fontSize: 12.5, fontWeight: 500 }}>
-                    {L(
-                      "Entrega automática (hook/plugin)",
-                      "Automatic delivery (hook/plugin)",
-                    )}
-                  </span>
-                  <span
-                    className="mono"
+              {(() => {
+                const supportsHook = Boolean(
+                  curProfile?.hook_file &&
+                    curProfile?.hook_strategy &&
+                    curProfile.hook_strategy !== "none",
+                );
+                return (
+                  <div
                     style={{
-                      fontSize: 11,
-                      color: agent.auto_delivery ? "#2FB67C" : "#D29922",
-                    }}
-                  >
-                    {agent.auto_delivery
-                      ? L("Instalada", "Installed")
-                      : L("Sin instalar", "Not installed")}
-                  </span>
-                </div>
-                <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                  <button
-                    type="button"
-                    className="hv"
-                    onClick={() => onOpenHook(agent.name, "install")}
-                    style={{
-                      padding: "5px 10px",
-                      borderRadius: 7,
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 10,
+                      flexWrap: "wrap",
+                      padding: "10px 12px",
+                      borderRadius: 9,
+                      background: "var(--bg)",
                       border: "1px solid var(--line)",
-                      fontSize: 12,
                     }}
                   >
-                    {agent.auto_delivery
-                      ? L("Reparar enlace", "Repair hook")
-                      : L("Instalar enlace", "Install hook")}
-                  </button>
-                  {agent.auto_delivery && (
-                    <button
-                      type="button"
-                      className="hv"
-                      onClick={() => onOpenHook(agent.name, "uninstall")}
-                      style={{
-                        padding: "5px 10px",
-                        borderRadius: 7,
-                        border: "1px solid rgba(240,82,82,.35)",
-                        color: "#F05252",
-                        fontSize: 12,
-                      }}
+                    <div
+                      style={{ display: "flex", flexDirection: "column", gap: 2 }}
                     >
-                      {L("Retirar enlace", "Remove hook")}
-                    </button>
-                  )}
-                </div>
-              </div>
+                      <span style={{ fontSize: 12.5, fontWeight: 500 }}>
+                        {L(
+                          "Entrega automática (hook/plugin)",
+                          "Automatic delivery (hook/plugin)",
+                        )}
+                      </span>
+                      <span
+                        className="mono"
+                        style={{
+                          fontSize: 11,
+                          color: !supportsHook
+                            ? "var(--muted)"
+                            : agent.auto_delivery
+                              ? "#2FB67C"
+                              : "#D29922",
+                        }}
+                      >
+                        {!supportsHook
+                          ? L(
+                              "No requiere hook (usa instrucciones, MCP y ejecutor CLI)",
+                              "No hook required (uses instructions, MCP, and CLI runner)",
+                            )
+                          : agent.auto_delivery
+                            ? L("Instalada", "Installed")
+                            : L("Sin instalar", "Not installed")}
+                      </span>
+                    </div>
+                    {supportsHook && (
+                      <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                        <button
+                          type="button"
+                          className="hv"
+                          onClick={() => onOpenHook(agent.name, "install")}
+                          style={{
+                            padding: "5px 10px",
+                            borderRadius: 7,
+                            border: "1px solid var(--line)",
+                            fontSize: 12,
+                          }}
+                        >
+                          {agent.auto_delivery
+                            ? L("Reparar enlace", "Repair hook")
+                            : L("Instalar enlace", "Install hook")}
+                        </button>
+                        {agent.auto_delivery && (
+                          <button
+                            type="button"
+                            className="hv"
+                            onClick={() => onOpenHook(agent.name, "uninstall")}
+                            style={{
+                              padding: "5px 10px",
+                              borderRadius: 7,
+                              border: "1px solid rgba(240,82,82,.35)",
+                              color: "#F05252",
+                              fontSize: 12,
+                            }}
+                          >
+                            {L("Retirar enlace", "Remove hook")}
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
 
               <div
                 style={{
