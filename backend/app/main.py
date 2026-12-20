@@ -157,6 +157,7 @@ def create_app() -> FastAPI:
     # El orden importa: CORS (último añadido = más externo) responde los preflight; luego el filtro local; luego auditoría.
     from .modules.audit.middleware import AgentAccessMiddleware
     from .modules.audit import router as audit_router
+    from .modules.projects import logical_router
     application.add_middleware(AgentAccessMiddleware)
     application.add_middleware(LocalOnlyMiddleware)
     application.add_middleware(
@@ -182,6 +183,7 @@ def create_app() -> FastAPI:
         application.include_router(r.router)
     application.include_router(graph.topology_router)
     application.include_router(audit_router.router)
+    application.include_router(logical_router.router)
 
     # Hook condicional Enterprise: en modo "community" nunca se importan ni montan rutas Enterprise.
     if settings.is_enterprise():

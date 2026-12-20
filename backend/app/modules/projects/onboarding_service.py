@@ -116,16 +116,22 @@ def scan(body: ScanIn):
     with session() as conn:
         registered = {str(Path(r["path"]).expanduser().resolve()): r
                       for r in rows(conn.execute("SELECT id, name, path FROM projects"))}
+    from app.db.upgrade import compute_repo_key
     from app.modules.memory_graph.sync import detect as detect_analyzer
+    from app.modules.projects.logical_service import detect_layer_kind
     from app.modules.projects.service import find_project_icon
     found = []
     for d in sorted(p for p in root.iterdir() if p.is_dir() and not p.name.startswith(".") and p.name not in SKIP):
         markers = [m for m in MARKERS if (d / m).exists()]
         reg = registered.get(str(d))
         reg_id = reg["id"] if reg else None
+        st_label = _stack(d)
+        det_an = detect_analyzer(d)
         found.append({
-            "name": d.name, "path": str(d), "stack": _stack(d), "markers": markers,
-            "detected_analyzer": detect_analyzer(d),
+            "name": d.name, "path": str(d), "stack": st_label, "markers": markers,
+            "detected_analyzer": det_an,
+            "layer_kind": detect_layer_kind(det_an, st_label),
+            "repo_key": compute_repo_key(str(d)),
             "registered": reg is not None, "project_id": reg_id,
             "inside": None if reg else _owner(d, registered),
             "has_icon": find_project_icon(reg_id or "", str(d)) is not None,

@@ -21,6 +21,7 @@ JSON_COLUMNS = {
     "screenshots",
     "methodology_config",
     "role_preferences",
+    "layers",
 }
 JSON_LIST_COLUMNS = JSON_COLUMNS - {"data", "meta", "props", "methodology_config", "role_preferences"}
 

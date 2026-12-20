@@ -82,6 +82,43 @@ class User(Base):
     updated_at: Mapped[str] = mapped_column(String(64), nullable=False)
 
 
+class LogicalProject(Base):
+    """Capa organizativa de producto: agrupa 0..N repositorios (`projects`) bajo un mismo proyecto lógico."""
+    __tablename__ = "logical_projects"
+
+    id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(
+        String(128), nullable=False, default="default", server_default="default", index=True
+    )
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    project_type: Mapped[str] = mapped_column(
+        String(64), nullable=False, default="other", server_default="other"
+    )
+    layers: Mapped[list[Any]] = mapped_column(
+        JSONType, nullable=False, default=list, server_default=text("'[]'")
+    )
+    methodology_key: Mapped[str] = mapped_column(
+        String(64), nullable=False, default="spec_driven", server_default="spec_driven"
+    )
+    methodology_config: Mapped[dict[str, Any]] = mapped_column(
+        JSONType, nullable=False, default=dict, server_default=text("'{}'")
+    )
+    domain_context: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
+    color: Mapped[str] = mapped_column(String(32), nullable=False, default="", server_default="")
+    created_by: Mapped[str] = mapped_column(
+        String(128), nullable=False, default="default", server_default="default"
+    )
+    created_at: Mapped[str] = mapped_column(String(64), nullable=False)
+    updated_at: Mapped[str] = mapped_column(String(64), nullable=False)
+
+    __table_args__ = (
+        CheckConstraint(
+            "project_type IN ('mobile_app','web_app','rest_api','distributed_system','library','other')",
+            name="ck_logical_projects_type",
+        ),
+    )
+
+
 class Project(Base):
     __tablename__ = "projects"
 
@@ -104,6 +141,14 @@ class Project(Base):
     )
     methodology_config: Mapped[dict[str, Any]] = mapped_column(
         JSONType, nullable=False, default=dict, server_default=text("'{}'")
+    )
+    logical_project_id: Mapped[str | None] = mapped_column(
+        String(128), ForeignKey("logical_projects.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    layer_kind: Mapped[str] = mapped_column(String(32), nullable=False, default="", server_default="")
+    repo_key: Mapped[str] = mapped_column(String(255), nullable=False, default="", server_default="", index=True)
+    linked_by: Mapped[str] = mapped_column(
+        String(128), nullable=False, default="default", server_default="default"
     )
     created_at: Mapped[str] = mapped_column(String(64), nullable=False)
     updated_at: Mapped[str] = mapped_column(String(64), nullable=False)
@@ -136,7 +181,7 @@ class ProjectMember(Base):
     __table_args__ = (
         UniqueConstraint("workspace_id", "project_id", "user_id", name="ux_project_members_ws_proj_user"),
         CheckConstraint(
-            "role IN ('architect','pm','backend_dev','frontend_dev','mobile_dev','qa_engineer','devops')",
+            "role IN ('architect','pm','backend_dev','frontend_dev','mobile_dev','qa_engineer','devops','analyst')",
             name="ck_project_members_role",
         ),
     )
@@ -375,7 +420,7 @@ class GraphNode(Base):
     __table_args__ = (
         CheckConstraint("type IN ('project','use_case')", name="ck_graph_nodes_type"),
         CheckConstraint(
-            "node_kind IN ('project','capability','contract','event','package','use_case','business_rule')",
+            "node_kind IN ('project','logical_project','capability','contract','event','package','use_case','business_rule')",
             name="ck_graph_nodes_kind",
         ),
         CheckConstraint("direction IN ('exposes','consumes','internal')", name="ck_graph_nodes_direction"),
@@ -414,7 +459,7 @@ class GraphEdge(Base):
     __table_args__ = (
         UniqueConstraint("workspace_id", "source", "target", "type", name="ux_graph_edges_ws_src_tgt_type"),
         CheckConstraint(
-            "type IN ('belongs_to','depends_on','triggers','cross_project_link','EXPOSES','CONSUMES','IMPLEMENTS','GOVERNED_BY','DEPENDS_ON')",
+            "type IN ('belongs_to','depends_on','triggers','cross_project_link','EXPOSES','CONSUMES','IMPLEMENTS','GOVERNED_BY','DEPENDS_ON','PART_OF')",
             name="ck_graph_edges_type",
         ),
         CheckConstraint("visibility IN ('workspace','public_org')", name="ck_graph_edges_visibility"),
@@ -526,6 +571,7 @@ __all__ = [
     "Base",
     "JSONType",
     "User",
+    "LogicalProject",
     "Project",
     "ProjectMember",
     "Task",

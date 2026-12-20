@@ -63,6 +63,13 @@ ROLE_PROFILES: dict[str, dict[str, Any]] = {
         "recommended_skills": ["global-workflow-standards"],
         "context_focus": ["project", "package", "event", "contract"],
     },
+    "analyst": {
+        "role": "analyst",
+        "label": "Analista Funcional / Negocio",
+        "recommended_views": ["docs", "artifacts", "tasks", "network"],
+        "recommended_skills": ["task-classification", "global-workflow-standards"],
+        "context_focus": ["business_rule", "use_case", "contract"],
+    },
 }
 
 

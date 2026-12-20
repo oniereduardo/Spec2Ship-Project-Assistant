@@ -105,6 +105,85 @@ def stop_runner_run(run_id: str):
         raise HTTPException(404, str(e))
 
 
+class MemoryFirstApplyIn(BaseModel):
+    agents: list[str] | None = None
+    force: bool = False
+
+
+def _normalize_mf_status(raw: str) -> str:
+    if raw == "installed":
+        return "ok"
+    if raw in ("outdated", "missing", "manual", "error"):
+        return raw
+    if raw == "none":
+        return "manual"
+    return "missing"
+
+
+@router.get("/agents/memory-first/status")
+def memory_first_status():
+    """Fase 1: estado de las instrucciones Memory-First por agente (`ok`, `outdated`, `missing`, `manual`, `error`)."""
+    from app.modules.agents import instructions as _inst
+
+    cfg = _service.get_agents_config()
+    items = []
+    for ag in cfg.get("agents", []):
+        name = ag.get("name") or ""
+        delivery = ag.get("delivery") or "none"
+        target_p = _inst.target(delivery)
+        try:
+            raw = _inst.status(delivery, name)
+            st = _normalize_mf_status(raw)
+            detail = ""
+        except Exception as exc:
+            st = "error"
+            detail = str(exc)
+        items.append({
+            "agent": name,
+            "delivery": delivery,
+            "status": st,
+            "path": str(target_p) if target_p else "",
+            "detail": detail,
+        })
+    return {"agents": items}
+
+
+@router.post("/agents/memory-first/apply")
+def memory_first_apply(body: MemoryFirstApplyIn | None = None):
+    """Fase 1: aplica las instrucciones Memory-First a los agentes indicados (o todos los habilitados)."""
+    from app.modules.agents import instructions as _inst
+
+    req = body or MemoryFirstApplyIn()
+    wanted = {n.strip().lower() for n in (req.agents or []) if n.strip()}
+    cfg = _service.get_agents_config()
+    results = []
+    for ag in cfg.get("agents", []):
+        name = ag.get("name") or ""
+        if wanted and name.lower() not in wanted:
+            continue
+        if not wanted and not ag.get("enabled", True):
+            continue
+        delivery = ag.get("delivery") or "none"
+        target_p = _inst.target(delivery)
+        if not target_p:
+            results.append({"agent": name, "delivery": delivery, "status": "manual", "path": "", "detail": "Entrega manual"})
+            continue
+        try:
+            res = _inst.apply(delivery, name, install=True, force=req.force)
+            st = _normalize_mf_status(_inst.status(delivery, name))
+            results.append({
+                "agent": name,
+                "delivery": delivery,
+                "status": st,
+                "path": str(target_p),
+                "changed": bool(res.get("changed")),
+                "detail": "",
+            })
+        except Exception as exc:
+            results.append({"agent": name, "delivery": delivery, "status": "error", "path": str(target_p), "detail": str(exc)})
+    return {"results": results}
+
+
 router.get("/agents/profiles")(_service.list_agent_profiles)
 router.post("/agents/profiles", status_code=201)(_service.create_agent_profile)
 router.delete("/agents/profiles/{profile_id}")(_service.delete_agent_profile)
