@@ -17,6 +17,7 @@ const LEVEL_COLOR = {
 
 const KIND_ICON = {
   task_done: 'check',
+  qa_approve_close: 'check',
   handoff: 'handoff',
   test: 'flask',
   system: 'bell',
@@ -41,6 +42,7 @@ export default function NotificationCenter({ go }) {
   // descartada se borra cuando termina su propia animación.
   const [clearing, setClearing] = useState(false)
   const [exitingIds, setExitingIds] = useState(() => new Set())
+  const [closingId, setClosingId] = useState(null)
   const timers = useRef([])
   const wrapRef = useRef(null)
 
@@ -343,6 +345,34 @@ export default function NotificationCenter({ go }) {
                       {n.body && (
                         <div style={{ fontSize: 12, color: 'var(--muted)', lineHeight: 1.4, display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>
                           {n.body}
+                        </div>
+                      )}
+                      {n.kind === 'qa_approve_close' && n.task_id && (
+                        <div style={{ marginTop: 4 }}>
+                          <button
+                            type="button"
+                            disabled={closingId === n.id}
+                            onClick={async (e) => {
+                              e.stopPropagation()
+                              setClosingId(n.id)
+                              try {
+                                await api.patch(`/api/tasks/${n.task_id}`, {
+                                  status: 'done',
+                                  note: L('Cerrada tras QA aprobado', 'Closed after QA approval'),
+                                })
+                                await markRead(n)
+                                reload()
+                              } catch { /* ignore */ } finally {
+                                setClosingId(null)
+                              }
+                            }}
+                            style={{
+                              padding: '3px 9px', borderRadius: 6, border: '1px solid rgba(47,182,124,.45)',
+                              background: 'rgba(47,182,124,.15)', color: '#2FB67C', fontSize: 11.5, fontWeight: 600, cursor: 'pointer',
+                            }}
+                          >
+                            {closingId === n.id ? L('Cerrando…', 'Closing…') : L('Cerrar', 'Close')}
+                          </button>
                         </div>
                       )}
                     </div>

@@ -475,13 +475,23 @@ def get_project(project_id: str):
 
 def update_project(project_id: str, body: ProjectPatch):
     changes = body.model_dump(exclude_none=True)
+    phase_policy = changes.pop("phase_policy", None)
     _check_connection(changes.get("repo_connection"))
     if "methodology_key" in changes:
         changes["methodology_key"] = _validate_methodology(changes["methodology_key"])
-    if "methodology_config" in changes:
-        changes["methodology_config"] = json.dumps(changes["methodology_config"], ensure_ascii=False)
     with session() as conn:
-        get_project_or_404(conn, project_id)
+        cur = get_project_or_404(conn, project_id)
+        if phase_policy is not None:
+            base_cfg = cur.get("methodology_config")
+            if isinstance(base_cfg, str):
+                try:
+                    base_cfg = json.loads(base_cfg)
+                except ValueError:
+                    base_cfg = {}
+            merged_cfg = {**(base_cfg if isinstance(base_cfg, dict) else {}), **(changes.get("methodology_config") or {}), "phase_policy": phase_policy}
+            changes["methodology_config"] = merged_cfg
+        if "methodology_config" in changes:
+            changes["methodology_config"] = json.dumps(changes["methodology_config"], ensure_ascii=False)
         if changes:
             sets = ", ".join(f"{k}=?" for k in changes)
             conn.execute(f"UPDATE projects SET {sets}, updated_at=? WHERE id=?",

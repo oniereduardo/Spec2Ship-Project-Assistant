@@ -240,6 +240,8 @@ EXACT = {
         "WSO2 answers 503 (Service Unavailable) to every request: check the VPN —some servers only answer with it and others without it— or try again later",
     "WSO2 no devolvió el contrato con ninguna estrategia (revisa usuario, cliente y api_id, y si el servidor solo responde con o sin VPN)":
         "WSO2 did not return the contract with any strategy (check user, client and api_id, and whether the server only answers with or without VPN)",
+    "WSO2 rechazó la autenticación en el API Manager (401) y aún no hay un cliente DCR registrado: activa «Permitir registro DCR en WSO2» al probar o sincronizar para obtener acceso a las APIs privadas":
+        "WSO2 rejected authentication on the API Manager (401) and no DCR client is registered yet: enable “Allow WSO2 DCR registration” when testing or syncing to access private APIs",
     # Acciones propias y de repositorio
     "La subcarpeta debe ser relativa al proyecto y sin «..»": "Subfolder must be relative to the project and without “..”",
     "Esta acción viene del repositorio; reenvía con confirm=true": "This action comes from the repository; resend with confirm=true",

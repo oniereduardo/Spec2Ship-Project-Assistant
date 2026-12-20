@@ -41,6 +41,7 @@ export default function ProjectInfoModal({ project, onClose, onUpdated }) {
   const [selectedIconRel, setSelectedIconRel] = useState("");
   const [selectedReportRel, setSelectedReportRel] = useState("");
   const [colorInput, setColorInput] = useState((project?.color || "#7C7CF0").toUpperCase());
+  const [phasePolicy, setPhasePolicy] = useState(project?.methodology_config?.phase_policy || "propose");
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [saving, setSaving] = useState(false);
@@ -63,6 +64,7 @@ export default function ProjectInfoModal({ project, onClose, onUpdated }) {
       if (projData) {
         setInfo(projData);
         setColorInput((projData.color || "#7C7CF0").toUpperCase());
+        setPhasePolicy(projData.methodology_config?.phase_policy || "propose");
       }
       setImages(Array.isArray(imgData?.images) ? imgData.images : []);
       setLoading(false);
@@ -88,7 +90,9 @@ export default function ProjectInfoModal({ project, onClose, onUpdated }) {
   const previewColor = normalizedColor || currentColor;
   const colorChanged = Boolean(normalizedColor && normalizedColor !== currentColor);
   const colorInvalid = colorInput.trim() !== "" && !normalizedColor;
-  const hasChanges = Boolean(selectedIconRel) || Boolean(selectedReportRel) || colorChanged;
+  const currentPolicy = info?.methodology_config?.phase_policy || "propose";
+  const policyChanged = phasePolicy !== currentPolicy;
+  const hasChanges = Boolean(selectedIconRel) || Boolean(selectedReportRel) || colorChanged || policyChanged;
 
   const activeRel = target === "report" ? selectedReportRel : selectedIconRel;
   const setActiveRel = (rel) => {
@@ -106,12 +110,13 @@ export default function ProjectInfoModal({ project, onClose, onUpdated }) {
     setSaving(true);
     try {
       let nextInfo = info;
-      if (colorChanged) {
-        const updated = await api.patch(`/api/projects/${encodeURIComponent(info.id)}`, {
-          color: normalizedColor,
-        });
-        nextInfo = { ...nextInfo, ...updated, color: normalizedColor };
-        setColorInput(normalizedColor);
+      if (colorChanged || policyChanged) {
+        const patchBody = {};
+        if (colorChanged) patchBody.color = normalizedColor;
+        if (policyChanged) patchBody.phase_policy = phasePolicy;
+        const updated = await api.patch(`/api/projects/${encodeURIComponent(info.id)}`, patchBody);
+        nextInfo = { ...nextInfo, ...updated, ...(colorChanged ? { color: normalizedColor } : {}) };
+        if (colorChanged) setColorInput(normalizedColor);
       }
       if (selectedIconRel) {
         const r = await api.put(`/api/projects/${encodeURIComponent(info.id)}/icon`, {
@@ -255,6 +260,28 @@ export default function ProjectInfoModal({ project, onClose, onUpdated }) {
               ({activeTasks} {L("activas", "active")} · {doneTasks} {L("completadas", "done")})
             </span>
           </span>
+        </div>
+        <div style={infoItemStyle}>
+          <span style={{ fontSize: 11, color: "var(--muted)" }}>{L("Avance por evidencia", "Phase evidence policy")}</span>
+          <select
+            value={phasePolicy}
+            onChange={(e) => setPhasePolicy(e.target.value)}
+            aria-label={L("Política de avance por evidencia", "Phase evidence policy")}
+            style={{
+              width: "100%",
+              padding: "4px 7px",
+              borderRadius: 6,
+              border: "1px solid var(--line)",
+              background: "var(--elev)",
+              color: "var(--fg)",
+              fontSize: 12,
+              outline: "none",
+            }}
+          >
+            <option value="manual">{L("Manual (sin cambios automáticos)", "Manual (no automatic changes)")}</option>
+            <option value="propose">{L("Proponer cierre tras QA", "Propose close after QA")}</option>
+            <option value="auto">{L("Automático (cierra tras QA)", "Automatic (close after QA)")}</option>
+          </select>
         </div>
         <div style={infoItemStyle}>
           <span style={{ fontSize: 11, color: "var(--muted)" }}>{L("Color", "Color")}</span>

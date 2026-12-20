@@ -1,0 +1,302 @@
+"""S2S-105: ejecutor de agentes sin interfaz (runner en segundo plano con timeout, parada y salida SSE en vivo).
+
+Reglas de seguridad:
+- Desactivado por defecto en todos los proyectos y agentes (CA-03).
+- Nunca usa `shell=True`: ejecuta siempre `subprocess.Popen(argv, cwd=project_path)`.
+- Límite de tiempo obligatorio (`timeout_s`, por defecto 300 s, máx. 1800 s) y parada inmediata (`stop_run`).
+"""
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import threading
+import time
+import uuid
+from collections import deque
+from pathlib import Path
+from typing import Any
+
+from app.core import events, settings
+from app.db import now
+from app.modules.agents import profiles
+from app.modules.tasks.repository import row, session
+
+DEFAULT_TIMEOUT_S = 300
+MAX_TIMEOUT_S = 1800
+MAX_OUTPUT_LINES = 400
+MAX_RUNS_HISTORY = 50
+
+_lock = threading.Lock()
+_runs: dict[str, dict[str, Any]] = {}
+_procs: dict[str, subprocess.Popen] = {}
+_order: deque[str] = deque(maxlen=MAX_RUNS_HISTORY)
+
+
+# ───────────────────────── configuración y permisos (CA-03) ─────────────────────────
+
+def _all_perms() -> dict[str, dict[str, dict[str, Any]]]:
+    raw = settings.load().get("agent_runner_permissions") or {}
+    return {k: dict(v) for k, v in raw.items() if isinstance(v, dict)} if isinstance(raw, dict) else {}
+
+
+def get_runner_config(project_id: str = "") -> dict[str, Any]:
+    perms = _all_perms()
+    defaults = {
+        name: {"command": cmd, "binary": cmd[0], "available": bool(shutil.which(cmd[0]))}
+        for name, cmd in profiles.DEFAULT_RUNNER_COMMANDS.items()
+    }
+    if project_id:
+        return {"project_id": project_id, "permissions": perms.get(project_id, {}), "defaults": defaults}
+    return {"permissions": perms, "defaults": defaults}
+
+
+def set_runner_permission(
+    *,
+    project_id: str,
+    agent: str,
+    enabled: bool,
+    timeout_s: int | None = None,
+    command: list[str] | None = None,
+) -> dict[str, Any]:
+    pid = (project_id or "").strip()
+    ag = (agent or "").strip()
+    if not pid or not ag:
+        raise ValueError("Indica project_id y agent")
+    perms = _all_perms()
+    proj = dict(perms.get(pid) or {})
+    cur = dict(proj.get(ag) or {})
+    cur["enabled"] = bool(enabled)
+    if timeout_s is not None:
+        cur["timeout_s"] = max(5, min(int(timeout_s), MAX_TIMEOUT_S))
+    else:
+        cur.setdefault("timeout_s", DEFAULT_TIMEOUT_S)
+    if command is not None:
+        cleaned = [str(c) for c in command if str(c).strip()]
+        if cleaned:
+            cur["command"] = cleaned
+        else:
+            cur.pop("command", None)
+    proj[ag] = cur
+    perms[pid] = proj
+    settings.update({"agent_runner_permissions": perms})
+    events.publish("settings.updated", {"agent_runner_permissions": True, "project_id": pid, "agent": ag})
+    return {"project_id": pid, "agent": ag, **cur}
+
+
+def is_runner_enabled(project_id: str, agent: str) -> tuple[bool, dict[str, Any]]:
+    """CA-03: desactivado por defecto para todo proyecto y agente si no se activó explícitamente."""
+    cfg = (_all_perms().get(project_id) or {}).get(agent) or {}
+    return bool(cfg.get("enabled", False)), cfg
+
+
+# ───────────────────────── ejecuciones ─────────────────────────
+
+def _snapshot(run_id: str, *, include_output: bool = True) -> dict[str, Any] | None:
+    with _lock:
+        r = _runs.get(run_id)
+        if not r:
+            return None
+        out = {k: v for k, v in r.items() if k != "output"}
+        if include_output:
+            out["output"] = list(r["output"])
+        else:
+            out["output_lines"] = len(r["output"])
+        return out
+
+
+def list_runs(project_id: str = "") -> list[dict[str, Any]]:
+    with _lock:
+        ids = list(reversed(_order))
+    items = []
+    for rid in ids:
+        snap = _snapshot(rid, include_output=False)
+        if snap and (not project_id or snap["project_id"] == project_id):
+            items.append(snap)
+    return items
+
+
+def get_run(run_id: str) -> dict[str, Any] | None:
+    return _snapshot(run_id, include_output=True)
+
+
+def _resolve_project_path(project_id: str) -> Path:
+    with session() as conn:
+        rec = conn.execute("SELECT path FROM projects WHERE id=?", (project_id,)).fetchone()
+        p = row(rec)["path"] if rec else ""
+    if not p:
+        raise ValueError(f"Proyecto «{project_id}» no encontrado")
+    path = Path(os.path.expanduser(p))
+    if not path.is_dir():
+        raise ValueError(f"La carpeta del proyecto no existe: {path}")
+    return path
+
+
+def _build_prompt(prompt: str, task_id: int | None, agent: str) -> str:
+    base = (prompt or "").strip()
+    if not task_id:
+        return base or "Continúa con la siguiente tarea asignada usando `orch next`."
+    try:
+        from app.modules.memory_graph.task_context import deliver_task_context
+        ctx = deliver_task_context(str(task_id), agent=agent, via="consulta", max_tokens=800)
+        tk = ctx.get("task") or {}
+        header = f"Tarea {tk.get('code') or '#' + str(task_id)}: {tk.get('title') or ''} (estado: {tk.get('status') or ''})"
+        return f"{header}\n\n{base}".strip() if base else header
+    except Exception:  # noqa: BLE001
+        return base or f"Trabaja en la tarea #{task_id}."
+
+
+def _build_argv(template: list[str], prompt: str) -> list[str]:
+    replaced = False
+    argv: list[str] = []
+    for part in template:
+        if "{prompt}" in part:
+            argv.append(part.replace("{prompt}", prompt))
+            replaced = True
+        else:
+            argv.append(part)
+    if not replaced and prompt:
+        argv.append(prompt)
+    return argv
+
+
+def _terminate_proc(proc: subprocess.Popen) -> None:
+    if proc.poll() is not None:
+        return
+    try:
+        proc.terminate()
+        proc.wait(timeout=2.0)
+    except Exception:  # noqa: BLE001
+        try:
+            proc.kill()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _stream_run(run_id: str, proc: subprocess.Popen, timeout_s: int) -> None:
+    deadline = time.monotonic() + timeout_s
+    timed_out = False
+
+    def _watchdog() -> None:
+        nonlocal timed_out
+        while proc.poll() is None:
+            if time.monotonic() >= deadline:
+                timed_out = True
+                _terminate_proc(proc)
+                return
+            time.sleep(0.2)
+
+    wd = threading.Thread(target=_watchdog, daemon=True)
+    wd.start()
+
+    try:
+        assert proc.stdout is not None
+        for raw_line in proc.stdout:
+            line = raw_line.rstrip("\r\n")
+            with _lock:
+                r = _runs.get(run_id)
+                if r is not None:
+                    r["output"].append(line)
+            events.publish("agent_run.output", {"run_id": run_id, "line": line})
+    except Exception:  # noqa: BLE001
+        pass
+    finally:
+        rc = proc.wait()
+        with _lock:
+            _procs.pop(run_id, None)
+            r = _runs.get(run_id)
+            if r is not None:
+                if r["status"] == "stopping":
+                    r["status"] = "stopped"
+                elif timed_out:
+                    r["status"] = "timeout"
+                elif rc == 0:
+                    r["status"] = "completed"
+                else:
+                    r["status"] = "failed"
+                r["exit_code"] = rc
+                r["finished_at"] = now()
+        snap = _snapshot(run_id, include_output=False)
+        if snap:
+            events.publish("agent_run.updated", snap)
+
+
+def start_run(
+    *,
+    project_id: str,
+    agent: str,
+    prompt: str = "",
+    task_id: int | None = None,
+    trigger: str = "manual",
+    timeout_s: int | None = None,
+) -> dict[str, Any]:
+    """Lanza el agente configurado en segundo plano en la carpeta del proyecto (requiere activación explícita)."""
+    enabled, cfg = is_runner_enabled(project_id, agent)
+    if not enabled:
+        raise PermissionError(
+            f"El ejecutor de agentes está desactivado para «{agent}» en el proyecto «{project_id}». "
+            "Actívalo en Agentes › Ejecutor."
+        )
+    proj_path = _resolve_project_path(project_id)
+    template = list(cfg.get("command") or profiles.default_runner_command(agent))
+    if not template:
+        raise ValueError(f"El agente «{agent}» no tiene un comando CLI no interactivo configurado")
+    eff_timeout = max(1, min(int(timeout_s or cfg.get("timeout_s") or DEFAULT_TIMEOUT_S), MAX_TIMEOUT_S))
+    full_prompt = _build_prompt(prompt, task_id, agent)
+    argv = _build_argv(template, full_prompt)
+
+    env = {**os.environ, "ORCH_AGENT": agent, "ORCH_PROJECT": project_id}
+    if task_id:
+        env["ORCH_TASK_ID"] = str(task_id)
+
+    try:
+        proc = subprocess.Popen(
+            argv,
+            cwd=str(proj_path),
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,
+        )
+    except FileNotFoundError as exc:
+        raise RuntimeError(f"No se encontró el ejecutable «{argv[0]}» en este equipo") from exc
+
+    run_id = uuid.uuid4().hex[:12]
+    rec = {
+        "id": run_id,
+        "project_id": project_id,
+        "agent": agent,
+        "task_id": task_id,
+        "trigger": trigger,
+        "command": argv[0],
+        "status": "running",
+        "timeout_s": eff_timeout,
+        "exit_code": None,
+        "started_at": now(),
+        "finished_at": "",
+        "output": deque(maxlen=MAX_OUTPUT_LINES),
+    }
+    with _lock:
+        _runs[run_id] = rec
+        _procs[run_id] = proc
+        _order.append(run_id)
+
+    snap = _snapshot(run_id, include_output=False)
+    if snap:
+        events.publish("agent_run.updated", snap)
+    threading.Thread(target=_stream_run, args=(run_id, proc, eff_timeout), name=f"agent-run-{run_id}", daemon=True).start()
+    return _snapshot(run_id, include_output=True) or {}
+
+
+def stop_run(run_id: str) -> dict[str, Any]:
+    with _lock:
+        r = _runs.get(run_id)
+        proc = _procs.get(run_id)
+        if not r:
+            raise KeyError(f"Ejecución «{run_id}» no encontrada")
+        if proc is not None and proc.poll() is None:
+            r["status"] = "stopping"
+    if proc is not None:
+        _terminate_proc(proc)
+    return _snapshot(run_id, include_output=True) or {}

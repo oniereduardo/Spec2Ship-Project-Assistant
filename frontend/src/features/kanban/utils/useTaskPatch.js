@@ -12,7 +12,8 @@ export function useTaskPatch() {
     try {
       return await api.patch(`/api/tasks/${id}`, body)
     } catch (e) {
-      if (e.status !== 409 || body.status !== 'done' || body.force_reason) throw e
+      const isOpenDeps = /depende de tareas abiertas|open dependencies/i.test(e?.message || '')
+      if (e.status !== 409 || body.status !== 'done' || body.force_reason || !isOpenDeps) throw e
       const deps = (/\((.*)\)\./s.exec(e.message)?.[1] ?? e.message)
         .replace(/\((pending|planning|in_progress|testing)\)/g, (_, st) => `(${statusLabel(st, lang)})`)
       const ok = await confirm({

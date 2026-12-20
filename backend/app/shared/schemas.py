@@ -99,6 +99,7 @@ class ProjectPatch(BaseModel):
     repo_connection: Optional[str] = Field(None, pattern=r"^([a-z0-9][a-z0-9-]{0,59})?$")
     methodology_key: Optional[str] = Field(None, pattern=r"^[a-z0-9_]{2,40}$")
     methodology_config: Optional[dict[str, Any]] = None
+    phase_policy: Optional[Literal["manual", "propose", "auto"]] = None
 
 
 class TaskIn(BaseModel):

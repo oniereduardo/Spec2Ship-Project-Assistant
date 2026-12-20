@@ -38,6 +38,7 @@ export default function TaskForm({ task, projects, agentsList = AGENTS, defaultP
   const [suggested, setSuggested] = useState('')
   const [sprints, setSprints] = useState([])
   const [roles, setRoles] = useState([])
+  const [similar, setSimilar] = useState([])
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState({})
   const [errSeq, setErrSeq] = useState(0)
@@ -60,6 +61,19 @@ export default function TaskForm({ task, projects, agentsList = AGENTS, defaultP
     }).catch(() => {})
     return () => { alive = false }
   }, [f.project_id]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (editing) return
+    const q = f.title.trim()
+    if (q.length < 4) { setSimilar([]); return }
+    let alive = true
+    const tm = setTimeout(() => {
+      api.get(`/api/tasks/similar${qs({ q, project_id: f.project_id, limit: 4 })}`)
+        .then((r) => { if (alive) setSimilar(Array.isArray(r?.items) ? r.items : []) })
+        .catch(() => { if (alive) setSimilar([]) })
+    }, 350)
+    return () => { alive = false; clearTimeout(tm) }
+  }, [editing, f.title, f.project_id])
 
   const hoursRange = (cx) => {
     const [lo, hi] = COMPLEXITY[cx]?.hours ?? [0, 0]
@@ -134,6 +148,18 @@ export default function TaskForm({ task, projects, agentsList = AGENTS, defaultP
         </div>
         <Field label={L('Título', 'Title')} error={err.title} errorKey={errSeq}>
           <input value={f.title} onChange={set('title')} placeholder={L('Qué hay que conseguir', 'What needs to be accomplished')} style={inputStyle} />
+          {!editing && similar.length > 0 && (
+            <div role="status" style={{ marginTop: 6, padding: '7px 10px', borderRadius: 7, border: '1px solid rgba(240,180,41,.45)', background: 'rgba(240,180,41,.08)', fontSize: 11.5, display: 'flex', flexDirection: 'column', gap: 3 }}>
+              <span style={{ fontWeight: 600, color: '#F0B429' }}>
+                {L('Posibles tareas duplicadas (puedes crearla igualmente):', 'Possible duplicate tasks (you can still create it):')}
+              </span>
+              {similar.map((s) => (
+                <span key={s.id} className="mono" style={{ color: 'var(--fg)' }}>
+                  {s.code} · {s.title} <span style={{ color: 'var(--muted)' }}>({statusLabel(s.status, lang)})</span>
+                </span>
+              ))}
+            </div>
+          )}
         </Field>
         <Field label={L('Descripción', 'Description')} hint={L('Admite Markdown. El agente la usará como objetivo de la tarea.', 'Supports Markdown. The agent will use it as the task goal.')}>
           <textarea value={f.description} onChange={set('description')} rows={6} placeholder={L('Contexto, criterios de aceptación, enlaces…', 'Context, acceptance criteria, links…')} style={{ ...inputStyle, resize: 'vertical', minHeight: 110 }} />

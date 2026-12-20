@@ -1,6 +1,8 @@
 """Capa HTTP (agents): define endpoints FastAPI y delega en `service`."""
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel, Field
 
+from . import runner as _runner
 from . import service as _service
 from .service import (
     AgentConfig,
@@ -23,6 +25,86 @@ from .service import (
 router = APIRouter(prefix="/api", tags=["agents"])
 
 router.get("/agents")(_service.list_agents)
+
+
+# ── S2S-105: ejecutor de agentes sin interfaz (desactivado por defecto) ──────
+
+class RunnerConfigIn(BaseModel):
+    project_id: str = Field(min_length=1, max_length=128)
+    agent: str = Field(min_length=1, max_length=128)
+    enabled: bool = False
+    timeout_s: int | None = Field(default=None, ge=1, le=1800)
+    command: list[str] | None = None
+
+
+class RunnerStartIn(BaseModel):
+    project_id: str = Field(min_length=1, max_length=128)
+    agent: str = Field(min_length=1, max_length=128)
+    prompt: str = Field(default="", max_length=16000)
+    task_id: int | None = None
+    trigger: str = Field(default="manual", max_length=64)
+    timeout_s: int | None = Field(default=None, ge=1, le=1800)
+
+
+@router.get("/agents/runner/config")
+def get_runner_config(project_id: str = ""):
+    return _runner.get_runner_config(project_id)
+
+
+@router.put("/agents/runner/config")
+def save_runner_config(body: RunnerConfigIn):
+    try:
+        return _runner.set_runner_permission(
+            project_id=body.project_id,
+            agent=body.agent,
+            enabled=body.enabled,
+            timeout_s=body.timeout_s,
+            command=body.command,
+        )
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@router.get("/agents/runner/runs")
+def list_runner_runs(project_id: str = ""):
+    return {"runs": _runner.list_runs(project_id)}
+
+
+@router.get("/agents/runner/runs/{run_id}")
+def get_runner_run(run_id: str):
+    rec = _runner.get_run(run_id)
+    if not rec:
+        raise HTTPException(404, "Ejecución no encontrada")
+    return rec
+
+
+@router.post("/agents/runner/runs", status_code=201)
+def start_runner_run(body: RunnerStartIn):
+    try:
+        return _runner.start_run(
+            project_id=body.project_id,
+            agent=body.agent,
+            prompt=body.prompt,
+            task_id=body.task_id,
+            trigger=body.trigger,
+            timeout_s=body.timeout_s,
+        )
+    except PermissionError as e:
+        raise HTTPException(403, str(e))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except RuntimeError as e:
+        raise HTTPException(500, str(e))
+
+
+@router.post("/agents/runner/runs/{run_id}/stop")
+def stop_runner_run(run_id: str):
+    try:
+        return _runner.stop_run(run_id)
+    except KeyError as e:
+        raise HTTPException(404, str(e))
+
+
 router.get("/agents/profiles")(_service.list_agent_profiles)
 router.post("/agents/profiles", status_code=201)(_service.create_agent_profile)
 router.delete("/agents/profiles/{profile_id}")(_service.delete_agent_profile)

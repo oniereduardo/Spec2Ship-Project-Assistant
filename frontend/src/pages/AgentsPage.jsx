@@ -13,6 +13,7 @@ import {
   AgentModal,
   HookPreviewModal,
 } from "@/features/agents/components/AgentModals";
+import AgentRunnerPanel from "@/features/agents/components/AgentRunnerPanel";
 import {
   AUTO_DELIVERY_TYPES,
   AgentAvatar,
@@ -486,6 +487,7 @@ export default function Agents({ project = "all", byId, go, arg, setCrumb }) {
         </OverlayPortal>
       )}
 
+      <AgentRunnerPanel />
       {agentModal && (
         <AgentModal
           agent={agentModal.agent}

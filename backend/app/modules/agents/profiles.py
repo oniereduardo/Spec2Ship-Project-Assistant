@@ -24,6 +24,19 @@ from app.core.config import ORCH_ROOT
 VALID_STRATEGIES = ("claude-json", "antigravity-json", "cursor-json", "copilot-json", "opencode-plugin", "shell-hook", "none")
 PROFILE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,40}$")
 
+# S2S-105: comandos CLI no interactivos por defecto para el ejecutor de agentes (desactivado por defecto)
+DEFAULT_RUNNER_COMMANDS: dict[str, list[str]] = {
+    "Claude Code": ["claude", "-p", "{prompt}"],
+    "OpenCode": ["opencode", "run", "{prompt}"],
+    "Gemini CLI": ["gemini", "-p", "{prompt}"],
+    "Codex CLI": ["codex", "exec", "{prompt}"],
+}
+
+
+def default_runner_command(agent_name: str) -> list[str]:
+    """Devuelve el comando CLI no interactivo por defecto para un agente (lista vacía si no admite modo headless)."""
+    return list(DEFAULT_RUNNER_COMMANDS.get((agent_name or "").strip(), []))
+
 BUILTIN_PROFILES: dict[str, dict[str, Any]] = {
     "claude-hook": {
         "id": "claude-hook",
