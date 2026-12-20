@@ -140,7 +140,7 @@ def test_canonical_key_methodology_and_project_members_schema(client):
         assert m is not None and m["role"] == "architect"
 
         # Cambiar methodology_key de alpha a enterprise_hybrid y comprobar bootstrap
-        conn.execute("UPDATE projects SET methodology_key='enterprise_hybrid' WHERE id='alpha'")
+        conn.execute("UPDATE projects SET methodology_key='enterprise_hybrid', logical_project_id=NULL WHERE id='alpha'")
 
     boot = client.post("/api/projects/alpha/bootstrap", json={"install_agents": False})
     assert boot.status_code == 200, boot.text

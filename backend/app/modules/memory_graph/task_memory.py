@@ -10,12 +10,13 @@ Solo lectura: no escribe en la base de datos ni en el repositorio.
 """
 from __future__ import annotations
 
+import json
 import re
 import subprocess
 from pathlib import Path
 from typing import Any
 
-from app.db import rows
+from app.db import now, row, rows
 
 _TEXT_MAX = 140
 _GIT_LOG_COMMITS = 400
@@ -149,6 +150,129 @@ def _day(at: str) -> int:
 _KIND_ORDER = {"qa_blocked": 0, "test_failed": 1, "reopened": 2, "decision": 3, "handoff": 4, "commit": 5}
 
 
+def _json_list(val: Any) -> list[Any]:
+    if isinstance(val, list):
+        return val
+    if isinstance(val, str):
+        try:
+            parsed = json.loads(val)
+            return parsed if isinstance(parsed, list) else []
+        except Exception:
+            return []
+    return []
+
+
+def _collect_task_lines(conn, t: dict[str, Any], git: dict[str, dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+    """Recopila y ordena las líneas de memoria de una tarea (incluyendo subtareas, tests y QA)."""
+    ids = [t["id"], *[r["id"] for r in rows(conn.execute(
+        "SELECT id FROM tasks WHERE parent_id=? AND deleted_at IS NULL", (t["id"],)).fetchall())]]
+    marks = ",".join("?" * len(ids))
+    logs = rows(conn.execute(
+        f"SELECT kind, message, data, created_at FROM task_logs WHERE task_id IN ({marks})"
+        " AND kind IN ('decision','handoff','status') ORDER BY created_at DESC, id DESC", tuple(ids)).fetchall())
+    tests = rows(conn.execute(
+        f"SELECT suite, status, failed, output, created_at FROM test_runs WHERE task_id IN ({marks})"
+        " AND status IN ('failed','error') ORDER BY created_at DESC, id DESC LIMIT 4", tuple(ids)).fetchall())
+    qa = next(iter(rows(conn.execute(
+        "SELECT verdict, summary, findings_pending, updated_at FROM qa_reports WHERE task_id=?", (t["id"],)).fetchall())), None)
+    lines = _lines_for(t, logs, tests, qa, git)
+    lines.sort(key=lambda ln: (_KIND_ORDER.get(ln["kind"], 9), -_day(ln["at"])))
+    return lines, qa
+
+
+def record_task_lessons(
+    conn,
+    task_id: int,
+    *,
+    repo_path: str | None = None,
+) -> dict[str, Any] | None:
+    """S2S-104 · CA-01/CA-03: consolida y persiste las lecciones de una tarea al cerrar (`done`) o registrar QA."""
+    t = row(conn.execute("SELECT * FROM tasks WHERE id=? AND deleted_at IS NULL", (task_id,)).fetchone())
+    if not t:
+        return None
+    if t.get("parent_id"):
+        parent = row(conn.execute("SELECT * FROM tasks WHERE id=? AND deleted_at IS NULL", (t["parent_id"],)).fetchone())
+        if parent:
+            t = parent
+    if repo_path is None:
+        proj = row(conn.execute("SELECT path FROM projects WHERE id=?", (t["project_id"],)).fetchone())
+        repo_path = (proj or {}).get("path") or ""
+    git = commits_by_task(repo_path)
+    paths = sorted(_task_paths(t, git))
+    if len(paths) > _BROAD_TASK_PATHS:
+        paths = paths[:_BROAD_TASK_PATHS]
+    lines, qa = _collect_task_lines(conn, t, git)
+    lessons = lines[:12]
+
+    parts: list[str] = []
+    if t.get("description"):
+        parts.append(_short(t["description"], 360))
+    if qa and qa.get("summary"):
+        parts.append(f"QA ({qa.get('verdict') or ''}): {_short(qa['summary'], 220)}")
+    for ln in lessons[:6]:
+        parts.append(f"[{ln['kind']}] {ln['text']}")
+    summary = " · ".join(p for p in parts if p)
+    ws = t.get("workspace_id") or "default"
+    code = t.get("code") or f"#{t['id']}"
+    ts = now()
+
+    conn.execute(
+        """INSERT INTO task_lessons(
+             task_id, workspace_id, project_id, code, title, status, summary, lessons, modules, updated_at
+           ) VALUES(?,?,?,?,?,?,?,?,?,?)
+           ON CONFLICT(task_id) DO UPDATE SET
+             workspace_id=excluded.workspace_id,
+             code=excluded.code,
+             title=excluded.title,
+             status=excluded.status,
+             summary=excluded.summary,
+             lessons=excluded.lessons,
+             modules=excluded.modules,
+             updated_at=excluded.updated_at""",
+        (
+            t["id"],
+            ws,
+            t["project_id"],
+            code,
+            t.get("title") or "",
+            t.get("status") or "done",
+            summary,
+            json.dumps(lessons, ensure_ascii=False),
+            json.dumps(paths, ensure_ascii=False),
+            ts,
+        ),
+    )
+    return {
+        "task_id": t["id"],
+        "workspace_id": ws,
+        "project_id": t["project_id"],
+        "code": code,
+        "title": t.get("title") or "",
+        "status": t.get("status") or "done",
+        "summary": summary,
+        "lessons": lessons,
+        "modules": paths,
+        "updated_at": ts,
+    }
+
+
+def _persisted_lessons_map(conn, project_id: str) -> dict[int, dict[str, Any]]:
+    try:
+        recs = rows(conn.execute(
+            "SELECT task_id, code, title, status, summary, lessons, modules, updated_at"
+            " FROM task_lessons WHERE project_id=?",
+            (project_id,),
+        ).fetchall())
+    except Exception:
+        return {}
+    out: dict[int, dict[str, Any]] = {}
+    for r in recs:
+        r["lessons"] = _json_list(r.get("lessons"))
+        r["modules"] = _json_list(r.get("modules"))
+        out[int(r["task_id"])] = r
+    return out
+
+
 def module_history(
     conn,
     project_id: str,
@@ -162,12 +286,14 @@ def module_history(
     """Líneas de memoria de las tareas anteriores que tocaron estos módulos (rutas relativas al proyecto).
 
     Devuelve como mucho `max_lines` líneas de las `max_tasks` tareas más recientes, cada una con `task`, `kind`
-    (decision | handoff | reopened | test_failed | qa_blocked | commit), `text`, `at` y `modules`."""
+    (decision | handoff | reopened | test_failed | qa_blocked | commit), `text`, `at` y `modules`.
+    Reutiliza las lecciones persistidas en `task_lessons` (S2S-104 · CA-03) cuando existen."""
     modules = sorted({_norm(m) for m in module_paths if _norm(m)})
     if not modules:
         return []
     exclude = exclude_task_ids or set()
     git = commits_by_task(repo_path)
+    persisted = _persisted_lessons_map(conn, project_id)
     tasks = rows(conn.execute(
         "SELECT id, code, title, status, files, technical_scope, updated_at FROM tasks"
         " WHERE project_id=? AND deleted_at IS NULL AND parent_id IS NULL ORDER BY updated_at DESC",
@@ -177,7 +303,8 @@ def module_history(
     for t in tasks:
         if t["id"] in exclude:
             continue
-        paths = _task_paths(t, git)
+        saved = persisted.get(int(t["id"]))
+        paths = _task_paths(t, git) | {_norm(m) for m in (saved.get("modules") if saved else []) if _norm(m)}
         if len(paths) > _BROAD_TASK_PATHS:
             continue  # refactor o renombrado que tocó medio repo: no dice nada concreto de este módulo
         hit = _touches(paths, modules)
@@ -187,19 +314,11 @@ def module_history(
             break
     out: list[dict[str, Any]] = []
     for t, hit in related:
-        ids = [t["id"], *[r["id"] for r in rows(conn.execute(
-            "SELECT id FROM tasks WHERE parent_id=? AND deleted_at IS NULL", (t["id"],)).fetchall())]]
-        marks = ",".join("?" * len(ids))
-        logs = rows(conn.execute(
-            f"SELECT kind, message, data, created_at FROM task_logs WHERE task_id IN ({marks})"
-            " AND kind IN ('decision','handoff','status') ORDER BY created_at DESC, id DESC", tuple(ids)).fetchall())
-        tests = rows(conn.execute(
-            f"SELECT suite, status, failed, output, created_at FROM test_runs WHERE task_id IN ({marks})"
-            " AND status IN ('failed','error') ORDER BY created_at DESC, id DESC LIMIT 2", tuple(ids)).fetchall())
-        qa = next(iter(rows(conn.execute(
-            "SELECT verdict, summary, findings_pending, updated_at FROM qa_reports WHERE task_id=?", (t["id"],)).fetchall())), None)
-        lines = _lines_for(t, logs, tests, qa, git)
-        lines.sort(key=lambda ln: (_KIND_ORDER.get(ln["kind"], 9), -_day(ln["at"])))
+        saved = persisted.get(int(t["id"]))
+        if saved and t.get("status") == "done" and saved.get("lessons"):
+            lines = [dict(ln) for ln in saved["lessons"] if isinstance(ln, dict)]
+        else:
+            lines, _ = _collect_task_lines(conn, t, git)
         for ln in lines:
             ln["modules"] = hit
         out.extend(lines[: max(2, max_lines // max(1, len(related)))])
@@ -229,6 +348,15 @@ def task_summary(conn, ref: str, project_id: str | None = None) -> dict[str, Any
         content += ["## Archivos", *[f"- {p}" for p in dict.fromkeys([*scope, *(t.get("files") or [])])], ""]
     if logs:
         content += ["## Historial", *[f"- {lg['created_at'][:16]} [{lg['kind']}] {lg.get('agent') or ''}: {lg['message']}" for lg in logs]]
+    lessons: list[dict[str, Any]] = []
+    try:
+        saved = row(conn.execute("SELECT lessons FROM task_lessons WHERE task_id=?", (t["id"],)).fetchone())
+        if saved:
+            lessons = _json_list(saved.get("lessons"))
+    except Exception:
+        lessons = []
+    if lessons:
+        content += ["", "## Lecciones", *[f"- [{ln.get('kind', '')}] {ln.get('text', '')}" for ln in lessons if isinstance(ln, dict)]]
     return {
         "id": f"task:{t.get('code') or t['id']}",
         "node_kind": "task",
@@ -236,5 +364,80 @@ def task_summary(conn, ref: str, project_id: str | None = None) -> dict[str, Any
         "label": t["title"],
         "description": _short(t.get("description") or "", 300),
         "status": t["status"],
+        "lessons": lessons,
         "content": "\n".join(content).strip() + "\n",
     }
+
+
+def searchable_task_nodes(conn, workspace_id: str = "default") -> list[dict[str, Any]]:
+    """S2S-104 · CA-02/CA-04: DTOs virtuales de tareas cerradas o con lecciones para `hybrid_search_graph`.
+
+    No escribe en `graph_nodes`, por lo que nunca satura el lienzo visual del grafo."""
+    out: list[dict[str, Any]] = []
+    seen_ids: set[int] = set()
+    try:
+        saved = rows(conn.execute(
+            """SELECT tl.task_id, tl.project_id, tl.code, tl.title, tl.status, tl.summary, tl.lessons, tl.modules
+               FROM task_lessons tl
+               JOIN tasks t ON t.id = tl.task_id
+               WHERE tl.workspace_id=? AND t.deleted_at IS NULL AND t.parent_id IS NULL""",
+            (workspace_id,),
+        ).fetchall())
+    except Exception:
+        saved = []
+
+    for r in saved:
+        tid = int(r["task_id"])
+        seen_ids.add(tid)
+        code = r.get("code") or f"#{tid}"
+        lessons = _json_list(r.get("lessons"))
+        modules = _json_list(r.get("modules"))
+        out.append({
+            "id": f"task:{code}",
+            "canonical_key": f"task:{code}",
+            "type": "use_case",
+            "node_kind": "task",
+            "direction": "internal",
+            "project_id": r.get("project_id") or "",
+            "label": f"{code} · {r.get('title') or ''}".strip(" ·"),
+            "description": r.get("summary") or "",
+            "meta": {
+                "task_id": tid,
+                "status": r.get("status") or "done",
+                "modules": modules,
+                "lessons": [ln.get("text", "") for ln in lessons[:6] if isinstance(ln, dict)],
+            },
+        })
+
+    # Respaldo para tareas ya cerradas (`done`) previas a la tabla `task_lessons`
+    try:
+        legacy = rows(conn.execute(
+            """SELECT id, project_id, code, title, description, status, files
+               FROM tasks
+               WHERE workspace_id=? AND deleted_at IS NULL AND parent_id IS NULL AND status='done'""",
+            (workspace_id,),
+        ).fetchall())
+    except Exception:
+        legacy = []
+
+    for t in legacy:
+        tid = int(t["id"])
+        if tid in seen_ids:
+            continue
+        code = t.get("code") or f"#{tid}"
+        out.append({
+            "id": f"task:{code}",
+            "canonical_key": f"task:{code}",
+            "type": "use_case",
+            "node_kind": "task",
+            "direction": "internal",
+            "project_id": t.get("project_id") or "",
+            "label": f"{code} · {t.get('title') or ''}".strip(" ·"),
+            "description": _short(t.get("description") or "", 360),
+            "meta": {
+                "task_id": tid,
+                "status": "done",
+                "modules": _json_list(t.get("files"))[:10],
+            },
+        })
+    return out

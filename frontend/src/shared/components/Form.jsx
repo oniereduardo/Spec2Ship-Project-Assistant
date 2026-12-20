@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { useScrollLock } from '@/shared/utils/scroll'
 import { usePresence, useReducedMotion, useShake } from '@/shared/utils/motion'
 import { useT } from '@/core/i18n'
 import Icon, { Spinner } from '@/shared/components/Icons'
+import OverlayPortal from '@/shared/components/OverlayPortal'
 
 // Piezas de formulario compartidas: ventana modal, campo con etiqueta, selector segmentado y estilos de entrada.
 
@@ -55,7 +57,7 @@ export function Modal({ title, kicker, onClose, children, footer, width = 620, l
     }
   }, [])
 
-  return (
+  const content = (
     <div
       className="modal-backdrop"
       data-panel
@@ -84,8 +86,47 @@ export function Modal({ title, kicker, onClose, children, footer, width = 620, l
       </div>
     </div>
   )
+  return typeof document === 'undefined' ? content : <OverlayPortal>{content}</OverlayPortal>
 }
 
+/** Contraseña con el «ojo» para verla mientras se escribe. El botón solo aparece si el campo tiene texto: una
+ *  contraseña ya guardada (en el llavero del sistema) nunca llega al panel y no hay nada que mostrar. */
+export function PasswordInput({ value, onChange, style, ...rest }) {
+  const { L } = useT()
+  const [shown, setShown] = useState(false)
+  const typed = Boolean(value)
+  useEffect(() => {
+    if (!typed) setShown(false)
+  }, [typed])
+  return (
+    <div style={{ position: 'relative' }}>
+      <input
+        {...rest}
+        type={typed && shown ? 'text' : 'password'}
+        value={value}
+        onChange={onChange}
+        spellCheck={false}
+        style={{ ...inputStyle, ...style, ...(typed ? { paddingRight: 34 } : null) }}
+      />
+      {typed && (
+        <button
+          type="button"
+          onClick={() => setShown((v) => !v)}
+          aria-label={shown ? L('Ocultar contraseña', 'Hide password') : L('Mostrar contraseña', 'Show password')}
+          aria-pressed={shown}
+          title={shown ? L('Ocultar contraseña', 'Hide password') : L('Mostrar contraseña', 'Show password')}
+          style={{
+            position: 'absolute', right: 4, top: '50%', transform: 'translateY(-50%)', display: 'grid',
+            placeItems: 'center', width: 26, height: 26, padding: 0, border: 0, borderRadius: 6,
+            background: 'transparent', color: 'var(--muted)', cursor: 'pointer',
+          }}
+        >
+          <Icon name={shown ? 'eyeOff' : 'eye'} size={15} />
+        </button>
+      )}
+    </div>
+  )
+}
 export function Field({ label, hint, children, error, errorKey = 0, style, group = false }) {
   const Tag = group ? 'div' : 'label'
   const shake = useShake(error, errorKey)
@@ -385,5 +426,186 @@ export function MonthPicker({ value, onChange, label }) {
         </div>
       )}
     </div>
+  )
+}
+
+/** Menú desplegable anclado estrictamente al borde del botón disparador (nunca se superpone al botón). */
+export function Select({
+  value,
+  onChange,
+  options = [],
+  groups = null,
+  placeholder = '',
+  disabled = false,
+  ariaLabel,
+  style = {},
+  menuMinWidth = 0,
+}) {
+  const [open, setOpen] = useState(false)
+  const [pos, setPos] = useState(null)
+  const btnRef = useRef(null)
+  const popRef = useRef(null)
+  const presence = usePresence(open, 140)
+
+  const flat = groups ? groups.flatMap((g) => g.options || []) : options
+  const current = flat.find((o) => String(o.value) === String(value ?? ''))
+
+  const measure = useCallback(() => {
+    const btn = btnRef.current
+    if (!btn) return
+    const r = btn.getBoundingClientRect()
+    const gap = 5
+    const maxH = 260
+    const spaceBelow = window.innerHeight - r.bottom - gap - 10
+    const spaceAbove = r.top - gap - 10
+    const above = spaceBelow < 150 && spaceAbove > spaceBelow
+    const width = Math.max(r.width, menuMinWidth || 0)
+    const left = Math.max(8, Math.min(r.left, window.innerWidth - width - 8))
+    const maxHeight = Math.max(110, Math.min(maxH, above ? spaceAbove : spaceBelow))
+    setPos({
+      left,
+      width,
+      top: above ? undefined : r.bottom + gap,
+      bottom: above ? window.innerHeight - r.top + gap : undefined,
+      maxHeight,
+      origin: above ? 'bottom left' : 'top left',
+    })
+  }, [menuMinWidth])
+
+  useEffect(() => {
+    if (!open) return undefined
+    measure()
+    const onDown = (e) => {
+      if (btnRef.current?.contains(e.target) || popRef.current?.contains(e.target)) return
+      setOpen(false)
+    }
+    const onKey = (e) => { if (e.key === 'Escape') setOpen(false) }
+    window.addEventListener('resize', measure)
+    window.addEventListener('scroll', measure, true)
+    document.addEventListener('mousedown', onDown)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      window.removeEventListener('resize', measure)
+      window.removeEventListener('scroll', measure, true)
+      document.removeEventListener('mousedown', onDown)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [open, measure])
+
+  const pick = (val) => {
+    onChange?.(val)
+    setOpen(false)
+  }
+
+  const renderOpt = (opt) => {
+    const active = String(opt.value) === String(value ?? '')
+    return (
+      <button
+        key={String(opt.value)}
+        type="button"
+        role="option"
+        aria-selected={active}
+        className="hv"
+        onClick={() => pick(opt.value)}
+        style={{
+          width: '100%',
+          textAlign: 'left',
+          padding: '6px 10px',
+          borderRadius: 6,
+          fontSize: 12.5,
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 8,
+          background: active ? 'rgba(124,124,240,.14)' : 'transparent',
+          color: active ? 'var(--fg)' : 'var(--fg)',
+          fontWeight: active ? 600 : 400,
+        }}
+      >
+        <span className="trunc">{opt.label}</span>
+        {active && <Icon name="check" size={12} stroke={2.4} style={{ color: 'var(--acc)', flex: 'none' }} />}
+      </button>
+    )
+  }
+
+  return (
+    <>
+      <button
+        ref={btnRef}
+        type="button"
+        role="combobox"
+        aria-expanded={open}
+        aria-label={ariaLabel}
+        disabled={disabled}
+        onClick={() => !disabled && setOpen((v) => !v)}
+        style={{
+          ...inputStyle,
+          display: 'inline-flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 8,
+          cursor: disabled ? 'not-allowed' : 'pointer',
+          opacity: disabled ? 0.55 : 1,
+          textAlign: 'left',
+          ...style,
+        }}
+      >
+        <span className="trunc" style={{ color: current ? 'var(--fg)' : 'var(--muted)' }}>
+          {current ? current.label : placeholder}
+        </span>
+        <Icon
+          name="chevron"
+          size={12}
+          stroke={2}
+          style={{
+            color: 'var(--muted)',
+            flex: 'none',
+            transform: open ? 'rotate(180deg)' : 'none',
+            transition: 'transform 160ms ease',
+          }}
+        />
+      </button>
+      {presence.mounted && pos && typeof document !== 'undefined' && createPortal(
+        <div
+          ref={popRef}
+          role="listbox"
+          className="menu-pop glass scroll-shadows"
+          data-state={presence.state}
+          style={{
+            position: 'fixed',
+            left: pos.left,
+            top: pos.top,
+            bottom: pos.bottom,
+            width: pos.width,
+            maxHeight: pos.maxHeight,
+            overflowY: 'auto',
+            zIndex: 9999,
+            padding: 5,
+            borderRadius: 10,
+            border: '1px solid var(--line)',
+            background: 'var(--card)',
+            boxShadow: '0 14px 36px rgba(0,0,0,.32)',
+            transformOrigin: pos.origin,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 2,
+          }}
+        >
+          {groups
+            ? groups.map((g, gi) => (
+                <div key={g.label || gi} style={{ marginTop: gi > 0 ? 4 : 0 }}>
+                  {g.label && (
+                    <div style={{ padding: '4px 10px 2px', fontSize: 11, fontWeight: 600, color: 'var(--muted)' }}>
+                      {g.label}
+                    </div>
+                  )}
+                  {(g.options || []).map(renderOpt)}
+                </div>
+              ))
+            : options.map(renderOpt)}
+        </div>,
+        document.body,
+      )}
+    </>
   )
 }

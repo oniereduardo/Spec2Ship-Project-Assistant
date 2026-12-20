@@ -198,12 +198,14 @@ export function Shell() {
   const [projMenu, setProjMenu] = useState(false)
   const [projHover, setProjHover] = useState(null)
   const projBoxRef = useRef(null)
+  const projFlyRef = useRef(null)  // S2S-131: menú flotante con la barra contraída (fuera de <aside>, que lo recortaría)
   const projItemRefs = useRef({})
   const [projHl, setProjHl] = useState(null)
   const projPresence = usePresence(projMenu, 140)
   useEffect(() => {
     if (!projMenu) { setProjHover(null); return undefined }
-    const onDown = (e) => { if (projBoxRef.current && !projBoxRef.current.contains(e.target)) setProjMenu(false) }
+    const inside = (r, t) => r.current && r.current.contains(t)
+    const onDown = (e) => { if (!inside(projBoxRef, e.target) && !inside(projFlyRef, e.target)) setProjMenu(false) }
     window.addEventListener('mousedown', onDown)
     return () => window.removeEventListener('mousedown', onDown)
   }, [projMenu])
@@ -332,12 +334,33 @@ export function Shell() {
   const offMin = offline ? Math.max(1, Math.round((Date.now() - live.offline.since) / 60000)) : 0
   const backendHost = (settings.backend_url || 'http://127.0.0.1:8000').replace(/^https?:\/\//, '')
 
+  // Lista de proyectos del selector: dentro de la barra (expandida) o en el menú flotante (contraída, S2S-131)
+  const projList = (
+    <>
+      {projHl && <span className="menu-hl glass-pill" aria-hidden="true" style={{ height: projHl.h, transform: `translate3d(0, ${projHl.y}px, 0)` }} />}
+      {[{ id: 'all', name: t('Todos los proyectos'), color: '#8B93A1', n: activeAll }].concat(projects.map((p) => ({ ...p, n: active(p) }))).map((o) => (
+        <button
+          ref={(el) => { if (el) projItemRefs.current[o.id] = el; else delete projItemRefs.current[o.id] }}
+          key={o.id}
+          className={project === o.id ? 'nav on' : ''}
+          onMouseEnter={() => setProjHover(o.id)}
+          onClick={() => { setProject(o.id); setProjMenu(false) }}
+          style={{ width: '100%', display: 'flex', alignItems: 'center', gap: 10, padding: '8px 10px', borderRadius: 6, textAlign: 'left' }}
+        >
+          {o.id === 'all' ? <Isotype size={18} /> : <ProjectIcon project={o} size={18} />}
+          <span style={{ flex: 1 }}>{o.name}</span>
+          <span className="mono" style={{ fontSize: 11, color: 'var(--muted)' }}>{o.n} {L('activas', 'active')}</span>
+        </button>
+      ))}
+    </>
+  )
+
   return (
     <div className={`orch orch-shell ${theme === 'light' ? 'light' : ''} ${settings.density === 'compact' ? 'compact' : ''}`} style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'stretch', position: 'relative' }}>
       {/* ===== Sidebar ===== */}
       <aside className={`side ${collapsed ? 'collapsed' : ''}`} style={{ flex: collapsed ? '0 0 60px' : '1 1 240px', maxWidth: collapsed ? 60 : 240, minWidth: collapsed ? 60 : 240, display: 'flex', flexDirection: 'column', overflowY: 'auto', zIndex: 20 }}>
         <div ref={projBoxRef} style={{ padding: 12, borderBottom: '1px solid var(--line)', position: 'relative' }}>
-          <button className="hv" onClick={() => { if (collapsed) { setCollapsed(false); setProjMenu(true) } else setProjMenu((m) => !m) }} aria-label={t('Seleccionar proyecto')} title={collapsed ? (project === 'all' ? t('Todos los proyectos') : cur.name) : undefined} aria-expanded={projMenu} style={{ width: '100%', display: 'flex', alignItems: 'center', gap: 10, padding: '8px 10px', borderRadius: 8, border: '1px solid var(--line)', background: 'var(--elev)' }}>
+          <button className="hv" onClick={() => setProjMenu((m) => !m)} aria-label={t('Seleccionar proyecto')} title={collapsed ? (project === 'all' ? t('Todos los proyectos') : cur.name) : undefined} aria-expanded={projMenu} style={{ width: '100%', display: 'flex', alignItems: 'center', gap: 10, padding: '8px 10px', borderRadius: 8, border: '1px solid var(--line)', background: 'var(--elev)' }}>
             {project === 'all' ? <Isotype size={26} /> : <ProjectIcon project={cur} size={26} />}
             <span className="side-label" style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', minWidth: 0, flex: 1 }}>
               <span style={{ fontSize: 10.5, color: 'var(--muted)', letterSpacing: '.04em', textTransform: 'uppercase' }}>{t('Proyecto')}</span>
@@ -345,23 +368,9 @@ export function Shell() {
             </span>
             <span className="side-label" style={{ display: 'inline-flex', transition: 'transform var(--dur) var(--ease-out)', transform: projMenu ? 'rotate(180deg)' : 'none' }}><Icon name="chevron" size={14} stroke={2} style={{ color: 'var(--muted)' }} /></span>
           </button>
-          {projPresence.mounted && (
+          {projPresence.mounted && !collapsed && (
             <div className={`menu-pop glass menu-list ${projHl ? 'has-hl' : ''}`} data-state={projPresence.state} onMouseLeave={() => setProjHover(null)} style={{ position: 'absolute', left: 12, right: 12, top: 62, borderRadius: 10, padding: 6, zIndex: 40 }}>
-              {projHl && <span className="menu-hl glass-pill" aria-hidden="true" style={{ height: projHl.h, transform: `translate3d(0, ${projHl.y}px, 0)` }} />}
-              {[{ id: 'all', name: t('Todos los proyectos'), color: '#8B93A1', n: activeAll }].concat(projects.map((p) => ({ ...p, n: active(p) }))).map((o) => (
-                <button
-                  ref={(el) => { if (el) projItemRefs.current[o.id] = el; else delete projItemRefs.current[o.id] }}
-                  key={o.id}
-                  className={project === o.id ? 'nav on' : ''}
-                  onMouseEnter={() => setProjHover(o.id)}
-                  onClick={() => { setProject(o.id); setProjMenu(false) }}
-                  style={{ width: '100%', display: 'flex', alignItems: 'center', gap: 10, padding: '8px 10px', borderRadius: 6, textAlign: 'left' }}
-                >
-                  {o.id === 'all' ? <Isotype size={18} /> : <ProjectIcon project={o} size={18} />}
-                  <span style={{ flex: 1 }}>{o.name}</span>
-                  <span className="mono" style={{ fontSize: 11, color: 'var(--muted)' }}>{o.n} {L('activas', 'active')}</span>
-                </button>
-              ))}
+              {projList}
             </div>
           )}
         </div>
@@ -396,11 +405,12 @@ export function Shell() {
         </div>
 
         <div style={{ marginTop: 'auto', padding: '4px 8px 8px', display: 'flex', flexDirection: 'column', gap: 2 }}>
+          {/* Solo a 820 px o menos, donde el tirador del borde está oculto (styles.css): sigue habiendo un control visible. */}
           <GlassTip text={collapsed ? L('Expandir menú (⌘B / Ctrl+B)', 'Expand menu (⌘B / Ctrl+B)') : L('Contraer menú (⌘B / Ctrl+B)', 'Collapse menu (⌘B / Ctrl+B)')} placement="right" disabled={!collapsed}>
-            <button type="button" className="hv side-btn" onClick={() => { setCollapsed((c) => !c); setProjMenu(false) }} aria-expanded={!collapsed}
+            <button type="button" className="hv side-btn side-collapse-foot" onClick={() => { setCollapsed((c) => !c); setProjMenu(false) }} aria-expanded={!collapsed}
               title={collapsed ? L('Expandir menú (⌘B / Ctrl+B)', 'Expand menu (⌘B / Ctrl+B)') : L('Contraer menú (⌘B / Ctrl+B)', 'Collapse menu (⌘B / Ctrl+B)')}
-              style={{ width: '100%', display: 'flex', alignItems: 'center', gap: 10, padding: '7px 10px', borderRadius: 6, color: 'var(--muted)', textAlign: 'left' }}>
-              <Icon name="sidebar" style={{ transform: collapsed ? 'scaleX(-1)' : undefined }} /><span className="side-label" style={{ flex: 1 }}>{L('Contraer menú', 'Collapse menu')}</span>
+              style={{ width: '100%', alignItems: 'center', gap: 10, padding: '7px 10px', borderRadius: 6, color: 'var(--muted)', textAlign: 'left' }}>
+              <Icon name="sidebar" style={{ transform: collapsed ? 'scaleX(-1)' : undefined }} /><span className="side-label" style={{ flex: 1 }}>{collapsed ? L('Expandir menú', 'Expand menu') : L('Contraer menú', 'Collapse menu')}</span>
             </button>
           </GlassTip>
           <GlassTip text={t('Ajustes')} placement="right" disabled={!collapsed}>
@@ -428,13 +438,20 @@ export function Shell() {
         </button>
       </aside>
 
-      {/* Tirador en el borde de la barra: siempre visible, aunque el pie de la barra quede fuera de la vista. */}
+      {/* S2S-131: con la barra contraída, el selector de proyecto abre este menú flotante a su derecha en vez de expandirla. */}
+      {projPresence.mounted && collapsed && (
+        <div ref={projFlyRef} role="menu" aria-label={t('Seleccionar proyecto')} className={`menu-pop glass menu-list side-proj-fly ${projHl ? 'has-hl' : ''}`} data-state={projPresence.state} onMouseLeave={() => setProjHover(null)}>
+          <div className="side-proj-fly-title">{t('Proyecto')}</div>
+          {projList}
+        </div>
+      )}
+
+      {/* Tirador en el borde de la barra: se desplaza con el sidebar y cambia de icono según el estado. */}
       <GlassTip text={collapsed ? L('Expandir menú (⌘B / Ctrl+B)', 'Expand menu (⌘B / Ctrl+B)') : L('Contraer menú (⌘B / Ctrl+B)', 'Collapse menu (⌘B / Ctrl+B)')} placement="right">
-        <button type="button" className="side-handle" onClick={() => { setCollapsed((c) => !c); setProjMenu(false) }} aria-expanded={!collapsed}
+        <button type="button" className={`side-handle${collapsed ? ' is-collapsed' : ''}`} onClick={() => { setCollapsed((c) => !c); setProjMenu(false) }} aria-expanded={!collapsed}
           aria-label={collapsed ? L('Expandir menú', 'Expand menu') : L('Contraer menú', 'Collapse menu')}
-          title={collapsed ? L('Expandir menú (⌘B / Ctrl+B)', 'Expand menu (⌘B / Ctrl+B)') : L('Contraer menú (⌘B / Ctrl+B)', 'Collapse menu (⌘B / Ctrl+B)')}
-          style={{ left: (collapsed ? 60 : 240) - 12 }}>
-          <Icon name="chevron" size={13} stroke={2.4} style={{ transform: collapsed ? 'rotate(-90deg)' : 'rotate(90deg)' }} />
+          title={collapsed ? L('Expandir menú (⌘B / Ctrl+B)', 'Expand menu (⌘B / Ctrl+B)') : L('Contraer menú (⌘B / Ctrl+B)', 'Collapse menu (⌘B / Ctrl+B)')}>
+          <Icon name="sidebar" size={14} style={{ transform: collapsed ? 'scaleX(-1)' : undefined, transition: 'transform .15s ease' }} />
         </button>
       </GlassTip>
 

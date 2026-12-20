@@ -27,7 +27,7 @@ PY="$APP/backend/.venv/bin/python"
 
 if [[ $DRY == 1 ]]; then
   [[ $DROP == 1 ]] && ARGS+=(--drop-database)
-  exec "$PY" "$APP/bin/orch" uninstall --dry-run "${ARGS[@]}"
+  exec "$PY" "$APP/bin/orch" uninstall --dry-run ${ARGS[@]+"${ARGS[@]}"}
 fi
 
 if [[ $YES == 0 ]]; then
@@ -44,4 +44,4 @@ fi
 echo "→ Deteniendo Spec2Ship…"
 "$APP/stop.sh" >/dev/null 2>&1 || true
 cd "$HOME" || cd /
-exec "$PY" "$APP/bin/orch" uninstall --yes "${ARGS[@]}"
+exec "$PY" "$APP/bin/orch" uninstall --yes ${ARGS[@]+"${ARGS[@]}"}

@@ -19,6 +19,7 @@ from typing import Any, Literal, Optional
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
+from app.shared.jsonfile import read_json
 from app.core.config import ADAPTERS_DIR, MCP_CLIENT_CONFIGS, MCPS_REGISTRY, ORCH_ROOT, PROJECTS_DIR
 from .repository import session, now, row
 from app.core.events import publish
@@ -97,10 +98,15 @@ def _discover_client_servers() -> list[dict]:
                               "command": cfg.get("command"), "args": cfg.get("args", []), "url": url,
                               "config": redact({k: v for k, v in cfg.items() if not k.startswith("$")})})
     for pf in PROJECTS_DIR.glob("*/project.json"):
-        meta = json.loads(pf.read_text())
-        mcp_json = Path(meta["path"]) / ".mcp.json"
-        if mcp_json.exists():
-            for name, cfg in (json.loads(mcp_json.read_text()).get("mcpServers") or {}).items():
+        try:
+            meta = read_json(pf)  # S2S-133: repara los guardados en cp1252
+            mcp_json = Path(meta["path"]) / ".mcp.json"
+            servers = (json.loads(mcp_json.read_text(encoding="utf-8-sig")).get("mcpServers") or {}) \
+                if mcp_json.exists() else {}
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            continue  # un proyecto con metadatos o .mcp.json ilegibles no rompe el listado
+        if servers:
+            for name, cfg in servers.items():
                 found.append({"client": f"project:{meta['id']}", "name": name, "config_file": str(mcp_json),
                               "type": "stdio" if cfg.get("command") else "http", "command": cfg.get("command"),
                               "args": cfg.get("args", []), "url": cfg.get("url"), "config": redact(cfg)})
@@ -175,10 +181,40 @@ _AGENT_MCP_REL_PATHS: dict[str, list[str]] = {
         ".gemini/settings.json",
     ],
     "codex": [
-        ".codex/mcp.json",
+        ".codex/config.toml",
     ],
     "copilot": [
         ".copilot/mcp-config.json",
+    ],
+    "kilo": [
+        ".config/kilo/kilo.jsonc",
+    ],
+    "freebuff": [
+        ".freebuff/mcp.json",
+    ],
+    "cline": [
+        ".cline/mcp_settings.json",
+    ],
+    "roo": [
+        ".roo/mcp.json",
+    ],
+    "continue": [
+        ".continue/mcpServers/spec2ship.json",
+    ],
+    "amp": [
+        ".config/amp/settings.json",
+    ],
+    "kiro": [
+        ".kiro/settings/mcp.json",
+    ],
+    "zed": [
+        ".config/zed/settings.json",
+    ],
+    "trae": [
+        ".trae/mcp.json",
+    ],
+    "augment": [
+        ".augment/mcp.json",
     ],
 }
 
@@ -200,16 +236,124 @@ def _slug_mcp(name: str) -> str:
 def _agent_family(agent_name: str, delivery: str = "") -> str:
     d = (delivery or "").lower()
     n = (agent_name or "").lower()
-    for fam in ("antigravity", "claude", "opencode", "cursor", "windsurf", "gemini", "codex", "copilot"):
+    for fam in _AGENT_MCP_REL_PATHS.keys():
         if fam in d or fam in n:
             return fam
     return ""
 
 
+def _toml_quote(val: str) -> str:
+    return json.dumps(str(val), ensure_ascii=False)
+
+
+def _render_toml_mcp_section(entry_name: str, entry: dict[str, Any]) -> str:
+    key = entry_name if re.match(r"^[A-Za-z0-9_-]+$", entry_name) else _toml_quote(entry_name)
+    lines = [f"[mcp_servers.{key}]"]
+    if entry.get("url"):
+        lines.append(f"url = {_toml_quote(entry['url'])}")
+    if entry.get("command"):
+        lines.append(f"command = {_toml_quote(entry['command'])}")
+    if entry.get("args"):
+        args_s = ", ".join(_toml_quote(str(a)) for a in entry["args"])
+        lines.append(f"args = [{args_s}]")
+    headers = entry.get("headers") if isinstance(entry.get("headers"), dict) else {}
+    if headers:
+        lines.append(f"[mcp_servers.{key}.http_headers]")
+        for hk, hv in headers.items():
+            hkey = hk if re.match(r"^[A-Za-z0-9_-]+$", str(hk)) else _toml_quote(str(hk))
+            lines.append(f"{hkey} = {_toml_quote(str(hv))}")
+    return "\n".join(lines) + "\n"
+
+
+def _strip_toml_mcp_section(raw: str, entry_name: str) -> str:
+    """Elimina solo las tablas `[mcp_servers.<entry_name>]` y sus subtablas preservando el resto del TOML."""
+    esc = re.escape(entry_name)
+    header_rx = re.compile(rf"^\s*\[\s*mcp_servers\.(?:{esc}|\"{esc}\")(?:\.[^]]+)?\s*\]\s*$")
+    any_header_rx = re.compile(r"^\s*\[[^\]]+\]\s*$")
+    out: list[str] = []
+    skipping = False
+    for line in raw.splitlines(keepends=True):
+        if header_rx.match(line):
+            skipping = True
+            continue
+        if skipping and any_header_rx.match(line):
+            skipping = False
+        if not skipping:
+            out.append(line)
+    return "".join(out).rstrip() + ("\n" if out else "")
+
+
+def _upsert_toml_mcp_entry(cfg_path: Path, entry_name: str, entry: dict[str, Any], *, overwrite: bool) -> dict[str, Any]:
+    import tomllib
+
+    raw = ""
+    existing_data: dict[str, Any] = {}
+    if cfg_path.is_file():
+        raw = cfg_path.read_text(encoding="utf-8")
+        try:
+            existing_data = tomllib.loads(raw) if raw.strip() else {}
+        except Exception:
+            raise HTTPException(400, "El archivo TOML de configuración MCP del agente no es válido")
+
+    servers = existing_data.get("mcp_servers") if isinstance(existing_data.get("mcp_servers"), dict) else {}
+    existed = entry_name in servers
+    if existed and not overwrite:
+        return {"installed": False, "skipped": True, "updated": False}
+
+    base = _strip_toml_mcp_section(raw, entry_name) if raw else ""
+    section = _render_toml_mcp_section(entry_name, entry)
+    rendered = (base.rstrip() + "\n\n" + section) if base.strip() else section
+    if raw == rendered:
+        return {"installed": True, "skipped": False, "updated": False}
+
+    if cfg_path.is_file():
+        cfg_path.with_suffix(cfg_path.suffix + ".bak").write_text(raw, encoding="utf-8")
+    cfg_path.parent.mkdir(parents=True, exist_ok=True)
+    cfg_path.write_text(rendered, encoding="utf-8")
+    return {"installed": True, "skipped": False, "updated": existed}
+
+
 def _parse_mcp_file(f: Path) -> list[dict]:
-    """Extrae servidores MCP de un archivo JSON de configuración de agente (con key_path para secret_source)."""
+    """Extrae servidores MCP de un archivo JSON o TOML (Codex) de configuración de agente."""
     if not f.is_file():
         return []
+    if f.suffix.lower() == ".toml":
+        import tomllib
+        try:
+            data = tomllib.loads(f.read_text(encoding="utf-8"))
+        except Exception:
+            return []
+        if not isinstance(data, dict):
+            return []
+        servers = data.get("mcp_servers")
+        if not isinstance(servers, dict):
+            return []
+        out_toml: list[dict] = []
+        for name, cfg in servers.items():
+            if not isinstance(cfg, dict):
+                continue
+            cmd = str(cfg.get("command") or "").strip()
+            args = [str(x) for x in (cfg.get("args") or [])]
+            url = str(cfg.get("url") or "").strip()
+            stype = "stdio" if cmd else ("http" if url else "")
+            if not stype:
+                continue
+            hdrs = cfg.get("http_headers") if isinstance(cfg.get("http_headers"), dict) else (
+                cfg.get("headers") if isinstance(cfg.get("headers"), dict) else {}
+            )
+            out_toml.append({
+                "id": _slug_mcp(name),
+                "name": str(name),
+                "type": stype,
+                "command": cmd or None,
+                "args": args,
+                "url": url or None,
+                "headers": dict(hdrs),
+                "has_secrets": bool(hdrs or cfg.get("env")),
+                "config_file": str(f),
+                "key_path": ["mcp_servers", str(name)],
+            })
+        return out_toml
     try:
         data = json.loads(f.read_text(encoding="utf-8"))
     except (json.JSONDecodeError, OSError):
@@ -500,6 +644,31 @@ def refresh_local_mcp_headers() -> list[dict[str, str]]:
             if path in seen or not path.is_file():
                 continue
             seen.add(path)
+            if path.suffix.lower() == ".toml":
+                import tomllib
+                try:
+                    raw_t = path.read_text(encoding="utf-8")
+                    tdata = tomllib.loads(raw_t) if raw_t.strip() else {}
+                except Exception:
+                    continue
+                tservers = tdata.get("mcp_servers") if isinstance(tdata.get("mcp_servers"), dict) else {}
+                for tname, tentry in tservers.items():
+                    if not isinstance(tentry, dict):
+                        continue
+                    turl = str(tentry.get("url") or "")
+                    if not _is_local_orch_mcp_url(turl):
+                        continue
+                    thdrs = tentry.get("http_headers") if isinstance(tentry.get("http_headers"), dict) else {}
+                    if thdrs.get("Authorization") == want and thdrs.get("X-Orchestrator-Client"):
+                        continue
+                    new_entry = {
+                        **tentry,
+                        "url": turl,
+                        "headers": {**thdrs, "X-Orchestrator-Client": thdrs.get("X-Orchestrator-Client") or "mcp", "Authorization": want},
+                    }
+                    _upsert_toml_mcp_entry(path, str(tname), new_entry, overwrite=True)
+                    fixed.append({"file": str(path), "entry": str(tname)})
+                continue
             try:
                 raw = path.read_text(encoding="utf-8")
                 data = json.loads(raw)
@@ -580,6 +749,35 @@ def install_mcp_to_agent(mcp_id: str, body: InstallAgentMcpIn) -> dict[str, Any]
     target, family, cfg_path = _resolve_agent_target(body.agent)
     root_key, entry = _format_agent_mcp_entry(family, server, agent_name=target["name"])
     entry_name = (body.entry_name or server.get("id") or _slug_mcp(server.get("name", mcp_id))).strip()
+
+    if cfg_path.suffix.lower() == ".toml":
+        res_t = _upsert_toml_mcp_entry(cfg_path, entry_name, entry, overwrite=body.overwrite)
+        if res_t["skipped"]:
+            return {
+                "installed": False,
+                "skipped": True,
+                "mcp_id": mcp_id,
+                "entry_name": entry_name,
+                "agent": target["name"],
+                "family": family,
+                "config_file": str(cfg_path),
+            }
+        clients = list(server.get("clients") or [])
+        if target["name"] not in clients:
+            clients.append(target["name"])
+            server["clients"] = clients
+            _backup(reg)
+            _save_registry(reg)
+        publish("mcp.updated", {"id": mcp_id, "installed_agent": target["name"]})
+        return {
+            "installed": True,
+            "updated": res_t["updated"],
+            "mcp_id": mcp_id,
+            "entry_name": entry_name,
+            "agent": target["name"],
+            "family": family,
+            "config_file": str(cfg_path),
+        }
 
     data: dict[str, Any] = {}
     if cfg_path.is_file():

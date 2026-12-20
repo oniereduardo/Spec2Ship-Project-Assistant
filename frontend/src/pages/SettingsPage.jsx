@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api, setBaseUrl } from "@/core/api";
 import { useData, useLive, useToast } from "@/core/live";
 import { useSettings } from "@/core/settings";
@@ -10,16 +10,25 @@ import { useConfirm } from "@/shared/components/Confirm";
 import { PairBrowser, usePanelSession } from "@/shared/components/PairBrowser";
 import { Isotype } from "@/shared/components/Brand";
 import Icon, { PlayIcon } from "@/shared/components/Icons";
+import PathBrowseButton from "@/shared/components/PathBrowseButton";
 import InfoNote from "@/shared/components/InfoNote";
 import ConnectorModal from "@/features/integrations/components/ConnectorModal";
+import EgressFields, { TokenHint } from "@/features/integrations/components/EgressFields";
+import {
+  apiFieldErrors,
+  routeForm,
+  routePayload,
+  routeSummary,
+  validateRoute,
+} from "@/features/integrations/utils/egress";
 import ApiManagersPanel from "@/features/integrations/components/ApiManagersPanel";
-import AddProjectModal from "@/features/projects/components/AddProjectModal";
-import DeleteProjectModal from "@/features/projects/components/DeleteProjectModal";
+import OutboundRulesPanel from "@/features/integrations/components/OutboundRulesPanel";
+import ConfigureProjectsSection from "@/features/projects/components/ConfigureProjectsSection";
 import TeamRolesPanel from "@/features/projects/components/TeamRolesPanel";
-import ProjectInfoModal from "@/features/projects/components/ProjectInfoModal";
 import { UpdateCard } from "@/features/settings/components/UpdateManager";
 import { DatabaseCard } from "@/features/settings/components/DatabaseCard";
 import { AgentModal, HookPreviewModal } from "@/features/agents/components/AgentModals";
+import AgentRunnerPanel from "@/features/agents/components/AgentRunnerPanel";
 import { Btn, Seg, inputStyle } from "@/shared/components/Form";
 import {
   AGENT_COLORS,
@@ -42,6 +51,7 @@ const LOCAL_URL = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
 
 const TABS = [
   ["general", "General", "General", "gear"],
+  ["configure-projects", "Configurar Proyectos", "Configure Projects", "folder"],
   ["agents", "Conectar agente", "Connect agent", "robot"],
   ["configure-agents", "Configurar agentes", "Configure agents", "code"],
   ["integrations", "Integraciones", "Integrations", "plug"],
@@ -61,6 +71,8 @@ const TABS = [
 const ARG_TO_TAB = {
   general: "general",
   notifications: "general",
+  projects: "configure-projects",
+  "configure-projects": "configure-projects",
   agents: "agents",
   "configure-agents": "configure-agents",
   integrations: "integrations",
@@ -254,6 +266,9 @@ export default function Settings({
               setTheme={setTheme}
             />
           )}
+          {tab === "configure-projects" && (
+            <ConfigureProjectsSection allProjects={allProjects} />
+          )}
           {tab === "agents" && <AgentsSection />}
           {tab === "configure-agents" && (
             <ConfigureAgentsSection goTab={pickTab} />
@@ -377,9 +392,6 @@ function GeneralSection({ allProjects, openOnboarding, theme, setTheme }) {
       : Notification.permission,
   );
   const [testingNotif, setTestingNotif] = useState(false);
-  const [inspectProject, setInspectProject] = useState(null);
-  const [addProjectOpen, setAddProjectOpen] = useState(false);
-  const [deleteProjectTarget, setDeleteProjectTarget] = useState(null);
   const toggleNotif = async () => {
     if (!notif.enabled && perm !== "granted" && perm !== "unsupported") {
       const r = await Notification.requestPermission();
@@ -827,170 +839,6 @@ function GeneralSection({ allProjects, openOnboarding, theme, setTheme }) {
           />
         </CardRow>
       </Card>
-
-      <Card>
-        <CardHead
-          title={L("Proyectos", "Projects")}
-          sub={L(
-            "Ocultar un proyecto lo saca del tablero y de los filtros, no lo borra.",
-            "Hiding a project removes it from the board and filters without deleting it.",
-          )}
-          right={
-            <button
-              type="button"
-              className="hv"
-              onClick={() => setAddProjectOpen(true)}
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: 6,
-                padding: "6px 11px",
-                borderRadius: 7,
-                border: "1px solid var(--line)",
-                fontSize: 12,
-              }}
-            >
-              <Icon name="plus" size={12} stroke={2.2} />
-              {L("Añadir proyecto", "Add project")}
-            </button>
-          }
-        />
-        {allProjects.map((p, i) => {
-          const visible = !hidden.has(p.id);
-          return (
-            <div
-              key={p.id}
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: 12,
-                padding: "11px 18px",
-                borderBottom:
-                  i === allProjects.length - 1 ? 0 : "1px solid var(--line)",
-                flexWrap: "wrap",
-              }}
-            >
-              <button
-                type="button"
-                className="hv"
-                onClick={() => setInspectProject(p)}
-                title={L(
-                  "Ver información y editar imagen del proyecto",
-                  "View project information and edit image",
-                )}
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 10,
-                  flex: 1,
-                  minWidth: 160,
-                  padding: "4px 6px",
-                  margin: "-4px -6px",
-                  borderRadius: 8,
-                  textAlign: "left",
-                }}
-              >
-                <ProjectIcon project={p} size={24} />
-                <span style={{ fontWeight: 500 }} className="trunc">
-                  {p.name}
-                </span>
-              </button>
-              <StackBadges stack={p.stack} size={17} align="right" />
-              <button
-                type="button"
-                className="hv"
-                onClick={() => setInspectProject(p)}
-                style={{
-                  padding: "5px 9px",
-                  borderRadius: 6,
-                  border: "1px solid var(--line)",
-                  fontSize: 11.5,
-                  color: "var(--muted)",
-                }}
-              >
-                {L("Detalles", "Details")}
-              </button>
-              <button
-                type="button"
-                className="hv"
-                onClick={() => setDeleteProjectTarget(p)}
-                title={L(
-                  `Eliminar ${p.name} de Spec2Ship`,
-                  `Delete ${p.name} from Spec2Ship`,
-                )}
-                aria-label={L(
-                  `Eliminar ${p.name}`,
-                  `Delete ${p.name}`,
-                )}
-                style={{
-                  display: "inline-flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  width: 28,
-                  height: 28,
-                  borderRadius: 6,
-                  border: "1px solid rgba(240, 82, 82, 0.35)",
-                  color: "#F05252",
-                }}
-              >
-                <Icon name="trash" size={13} stroke={2} />
-              </button>
-              <Switch
-                on={visible}
-                label={L(
-                  `Mostrar ${p.name} en el panel`,
-                  `Show ${p.name} in dashboard`,
-                )}
-                onToggle={() => {
-                  const next = visible
-                    ? [...hidden, p.id]
-                    : [...hidden].filter((x) => x !== p.id);
-                  save(
-                    { hidden_projects: next },
-                    visible
-                      ? L(
-                          `${p.short} oculto del panel`,
-                          `${p.short} hidden from dashboard`,
-                        )
-                      : L(
-                          `${p.short} visible en el panel`,
-                          `${p.short} visible in dashboard`,
-                        ),
-                  );
-                }}
-              />
-            </div>
-          );
-        })}
-        {!allProjects.length && (
-          <div style={{ padding: 18, color: "var(--muted)" }}>
-            {L(
-              "Aún no hay proyectos registrados.",
-              "No projects registered yet.",
-            )}
-          </div>
-        )}
-      </Card>
-
-      {inspectProject && (
-        <ProjectInfoModal
-          project={inspectProject}
-          onClose={() => setInspectProject(null)}
-        />
-      )}
-      {addProjectOpen && (
-        <AddProjectModal
-          projects={allProjects}
-          onClose={() => setAddProjectOpen(false)}
-        />
-      )}
-      {deleteProjectTarget && (
-        <DeleteProjectModal
-          project={deleteProjectTarget}
-          onClose={() => setDeleteProjectTarget(null)}
-          onDeleted={() => reload?.()}
-        />
-      )}
 
       <Card>
         <CardHead
@@ -1583,10 +1431,18 @@ function ConfigureAgentsSection({ goTab }) {
   );
   const { data: roleData } = useData("/api/agents/roles", ["agent"]);
   const [hookModal, setHookModal] = useState(null);
+  const [openAgent, setOpenAgent] = useState(null);
+  const openAgentInit = useRef(false);
   const toast = useToast();
   const confirm = useConfirm();
 
   const configured = (data?.agents ?? []).filter((a) => a.configured !== false);
+  useEffect(() => {
+    if (!openAgentInit.current && configured.length > 0) {
+      openAgentInit.current = true;
+      setOpenAgent(configured[0].name);
+    }
+  }, [configured]);
   const profiles = profData?.profiles ?? [];
   const strategies = profData?.strategies ?? [
     "claude-json",
@@ -1693,14 +1549,17 @@ function ConfigureAgentsSection({ goTab }) {
 
   return (
     <>
-      {configured.map((a, idx) => (
+      {configured.map((a) => (
         <AgentConfigCard
           key={a.name}
           agent={a}
           profiles={profiles}
           strategies={strategies}
           roleCatalog={roleCatalog}
-          defaultOpen={idx === 0}
+          open={openAgent === a.name}
+          onToggle={() =>
+            setOpenAgent((cur) => (cur === a.name ? null : a.name))
+          }
           onReload={() => {
             reload();
             reloadProfiles();
@@ -1709,6 +1568,7 @@ function ConfigureAgentsSection({ goTab }) {
           onRemove={remove}
         />
       ))}
+      <AgentRunnerPanel />
       {hookModal && (
         <HookPreviewModal
           agentName={hookModal.name}
@@ -1726,7 +1586,9 @@ function AgentConfigCard({
   profiles,
   strategies,
   roleCatalog,
-  defaultOpen,
+  defaultOpen = false,
+  open: openProp,
+  onToggle,
   onReload,
   onOpenHook,
   onRemove,
@@ -1734,7 +1596,9 @@ function AgentConfigCard({
   const { en, L } = useT();
   const toast = useToast();
   const confirm = useConfirm();
-  const [open, setOpen] = useState(defaultOpen);
+  const [localOpen, setLocalOpen] = useState(defaultOpen);
+  const open = openProp !== undefined ? openProp : localOpen;
+  const toggleOpen = () => (onToggle ? onToggle() : setLocalOpen((v) => !v));
   const [roles, setRoles] = useState(agent.roles ?? []);
   const [color, setColor] = useState(agent.color || "#8B93A1");
   const [enabled, setEnabled] = useState(agent.enabled !== false);
@@ -1987,7 +1851,7 @@ function AgentConfigCard({
       >
         <button
           type="button"
-          onClick={() => setOpen((v) => !v)}
+          onClick={toggleOpen}
           aria-expanded={open}
           style={{
             flex: 1,
@@ -2056,17 +1920,6 @@ function AgentConfigCard({
               {(agent.roles ?? []).length === 0 && L("Sin rol definido", "No role set")}
             </div>
           </div>
-          <Icon
-            name="chevron"
-            size={15}
-            stroke={2}
-            style={{
-              color: "var(--muted)",
-              transform: open ? "rotate(180deg)" : "rotate(0deg)",
-              transition: "transform .18s ease",
-              flex: "none",
-            }}
-          />
         </button>
         {open && (
           <Btn
@@ -2080,6 +1933,31 @@ function AgentConfigCard({
             {L("Guardar", "Save")}
           </Btn>
         )}
+        <button
+          type="button"
+          onClick={toggleOpen}
+          aria-expanded={open}
+          aria-label={open ? L("Contraer", "Collapse") : L("Desplegar", "Expand")}
+          style={{
+            display: "grid",
+            placeItems: "center",
+            padding: 4,
+            borderRadius: 6,
+            background: "transparent",
+            color: "var(--muted)",
+            flex: "none",
+          }}
+        >
+          <Icon
+            name="chevron"
+            size={15}
+            stroke={2}
+            style={{
+              transform: open ? "rotate(180deg)" : "rotate(0deg)",
+              transition: "transform .18s ease",
+            }}
+          />
+        </button>
       </div>
 
       {open && (
@@ -2243,74 +2121,94 @@ function AgentConfigCard({
                   "Automatic hook & instructions",
                 )}
               </span>
-              <div
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  gap: 10,
-                  flexWrap: "wrap",
-                  padding: "10px 12px",
-                  borderRadius: 9,
-                  background: "var(--bg)",
-                  border: "1px solid var(--line)",
-                }}
-              >
-                <div
-                  style={{ display: "flex", flexDirection: "column", gap: 2 }}
-                >
-                  <span style={{ fontSize: 12.5, fontWeight: 500 }}>
-                    {L(
-                      "Entrega automática (hook/plugin)",
-                      "Automatic delivery (hook/plugin)",
-                    )}
-                  </span>
-                  <span
-                    className="mono"
+              {(() => {
+                const supportsHook = Boolean(
+                  curProfile?.hook_file &&
+                    curProfile?.hook_strategy &&
+                    curProfile.hook_strategy !== "none",
+                );
+                return (
+                  <div
                     style={{
-                      fontSize: 11,
-                      color: agent.auto_delivery ? "#2FB67C" : "#D29922",
-                    }}
-                  >
-                    {agent.auto_delivery
-                      ? L("Instalada", "Installed")
-                      : L("Sin instalar", "Not installed")}
-                  </span>
-                </div>
-                <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                  <button
-                    type="button"
-                    className="hv"
-                    onClick={() => onOpenHook(agent.name, "install")}
-                    style={{
-                      padding: "5px 10px",
-                      borderRadius: 7,
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 10,
+                      flexWrap: "wrap",
+                      padding: "10px 12px",
+                      borderRadius: 9,
+                      background: "var(--bg)",
                       border: "1px solid var(--line)",
-                      fontSize: 12,
                     }}
                   >
-                    {agent.auto_delivery
-                      ? L("Reparar enlace", "Repair hook")
-                      : L("Instalar enlace", "Install hook")}
-                  </button>
-                  {agent.auto_delivery && (
-                    <button
-                      type="button"
-                      className="hv"
-                      onClick={() => onOpenHook(agent.name, "uninstall")}
-                      style={{
-                        padding: "5px 10px",
-                        borderRadius: 7,
-                        border: "1px solid rgba(240,82,82,.35)",
-                        color: "#F05252",
-                        fontSize: 12,
-                      }}
+                    <div
+                      style={{ display: "flex", flexDirection: "column", gap: 2 }}
                     >
-                      {L("Retirar enlace", "Remove hook")}
-                    </button>
-                  )}
-                </div>
-              </div>
+                      <span style={{ fontSize: 12.5, fontWeight: 500 }}>
+                        {L(
+                          "Entrega automática (hook/plugin)",
+                          "Automatic delivery (hook/plugin)",
+                        )}
+                      </span>
+                      <span
+                        className="mono"
+                        style={{
+                          fontSize: 11,
+                          color: !supportsHook
+                            ? "var(--muted)"
+                            : agent.auto_delivery
+                              ? "#2FB67C"
+                              : "#D29922",
+                        }}
+                      >
+                        {!supportsHook
+                          ? L(
+                              "No requiere hook (usa instrucciones, MCP y ejecutor CLI)",
+                              "No hook required (uses instructions, MCP, and CLI runner)",
+                            )
+                          : agent.auto_delivery
+                            ? L("Instalada", "Installed")
+                            : L("Sin instalar", "Not installed")}
+                      </span>
+                    </div>
+                    {supportsHook && (
+                      <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                        <button
+                          type="button"
+                          className="hv"
+                          onClick={() => onOpenHook(agent.name, "install")}
+                          style={{
+                            padding: "5px 10px",
+                            borderRadius: 7,
+                            border: "1px solid var(--line)",
+                            fontSize: 12,
+                          }}
+                        >
+                          {agent.auto_delivery
+                            ? L("Reparar enlace", "Repair hook")
+                            : L("Instalar enlace", "Install hook")}
+                        </button>
+                        {agent.auto_delivery && (
+                          <button
+                            type="button"
+                            className="hv"
+                            onClick={() => onOpenHook(agent.name, "uninstall")}
+                            style={{
+                              padding: "5px 10px",
+                              borderRadius: 7,
+                              border: "1px solid rgba(240,82,82,.35)",
+                              color: "#F05252",
+                              fontSize: 12,
+                            }}
+                          >
+                            {L("Retirar enlace", "Remove hook")}
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
 
               <div
                 style={{
@@ -2491,13 +2389,21 @@ function AgentConfigCard({
                     <span style={{ fontSize: 11.5, fontWeight: 500 }}>
                       {L("Destino de entrega automática", "Hook destination")}
                     </span>
-                    <input
-                      className="mono"
-                      value={cpHookFile}
-                      onChange={(e) => setCpHookFile(e.target.value)}
-                      placeholder="~/.aider/hooks/orch-inbox.sh"
-                      style={inputStyle}
-                    />
+                    <div style={{ display: "flex", gap: 6 }}>
+                      <input
+                        className="mono"
+                        value={cpHookFile}
+                        onChange={(e) => setCpHookFile(e.target.value)}
+                        placeholder="~/.aider/hooks/orch-inbox.sh"
+                        style={{ ...inputStyle, flex: 1 }}
+                      />
+                      <PathBrowseButton
+                        mode="file"
+                        value={cpHookFile}
+                        onSelect={(selected) => setCpHookFile(selected)}
+                        title={L("Selecciona el archivo de entrega automática", "Select hook file")}
+                      />
+                    </div>
                   </label>
                   <label
                     style={{ display: "flex", flexDirection: "column", gap: 4 }}
@@ -2505,13 +2411,21 @@ function AgentConfigCard({
                     <span style={{ fontSize: 11.5, fontWeight: 500 }}>
                       {L("Destino de indicaciones", "Instructions destination")}
                     </span>
-                    <input
-                      className="mono"
-                      value={cpInstFile}
-                      onChange={(e) => setCpInstFile(e.target.value)}
-                      placeholder="~/.aider/CONVENTIONS.md"
-                      style={inputStyle}
-                    />
+                    <div style={{ display: "flex", gap: 6 }}>
+                      <input
+                        className="mono"
+                        value={cpInstFile}
+                        onChange={(e) => setCpInstFile(e.target.value)}
+                        placeholder="~/.aider/CONVENTIONS.md"
+                        style={{ ...inputStyle, flex: 1 }}
+                      />
+                      <PathBrowseButton
+                        mode="file"
+                        value={cpInstFile}
+                        onSelect={(selected) => setCpInstFile(selected)}
+                        title={L("Selecciona el archivo de indicaciones", "Select instructions file")}
+                      />
+                    </div>
                   </label>
                 </div>
                 <div
@@ -2817,6 +2731,7 @@ function IntegrationsSection() {
       )}
 
       <ApiManagersPanel />
+      <OutboundRulesPanel />
     </>
   );
 }
@@ -3375,12 +3290,16 @@ function ReportDesignSection() {
 function CollapsibleIntegrationCard({
   item,
   defaultOpen = false,
+  open: openProp,
+  onToggle,
   sub,
   right,
   children,
 }) {
   const { L } = useT();
-  const [open, setOpen] = useState(defaultOpen);
+  const [localOpen, setLocalOpen] = useState(defaultOpen);
+  const open = openProp !== undefined ? openProp : localOpen;
+  const toggleOpen = () => (onToggle ? onToggle() : setLocalOpen((v) => !v));
   const ok = item.status !== "error";
   return (
     <Card>
@@ -3395,7 +3314,7 @@ function CollapsibleIntegrationCard({
       >
         <button
           type="button"
-          onClick={() => setOpen((v) => !v)}
+          onClick={toggleOpen}
           aria-expanded={open}
           style={{
             flex: 1,
@@ -3442,17 +3361,6 @@ function CollapsibleIntegrationCard({
               </div>
             )}
           </div>
-          <Icon
-            name="chevron"
-            size={15}
-            stroke={2}
-            style={{
-              color: "var(--muted)",
-              transform: open ? "rotate(180deg)" : "rotate(0deg)",
-              transition: "transform .18s ease",
-              flex: "none",
-            }}
-          />
         </button>
         {open && right && (
           <div
@@ -3466,6 +3374,31 @@ function CollapsibleIntegrationCard({
             {right}
           </div>
         )}
+        <button
+          type="button"
+          onClick={toggleOpen}
+          aria-expanded={open}
+          aria-label={open ? L("Contraer", "Collapse") : L("Desplegar", "Expand")}
+          style={{
+            display: "grid",
+            placeItems: "center",
+            padding: 4,
+            borderRadius: 6,
+            background: "transparent",
+            color: "var(--muted)",
+            flex: "none",
+          }}
+        >
+          <Icon
+            name="chevron"
+            size={15}
+            stroke={2}
+            style={{
+              transform: open ? "rotate(180deg)" : "rotate(0deg)",
+              transition: "transform .18s ease",
+            }}
+          />
+        </button>
       </div>
       {open && <div style={{ padding: 18 }}>{children}</div>}
     </Card>
@@ -3477,10 +3410,18 @@ function ConfigureIntegrationsSection({ goTab, allProjects = [] }) {
   const { data: ints, reload: reloadInts } = useData("/api/integrations", [
     "integration",
   ]);
+  const [openId, setOpenId] = useState(null);
+  const openInit = useRef(false);
   const toast = useToast();
   const confirm = useConfirm();
 
   const configuredList = (ints?.integrations ?? []).filter((i) => i.configured);
+  useEffect(() => {
+    if (!openInit.current && configuredList.length > 0) {
+      openInit.current = true;
+      setOpenId(configuredList[0].id);
+    }
+  }, [configuredList]);
 
   const testOne = async (item) => {
     try {
@@ -3596,14 +3537,18 @@ function ConfigureIntegrationsSection({ goTab, allProjects = [] }) {
 
   return (
     <>
-      {configuredList.map((item, idx) => {
+      {configuredList.map((item) => {
         const provider = item.provider || item.id;
+        const isOpen = openId === item.id;
+        const toggle = () =>
+          setOpenId((cur) => (cur === item.id ? null : item.id));
         if (provider === "gitlab" || provider === "github") {
           return (
             <GitConnectionConfigCard
               key={item.id}
               item={item}
-              defaultOpen={idx === 0}
+              open={isOpen}
+              onToggle={toggle}
               onSaved={reloadInts}
               onTest={testOne}
               onRemove={removeOne}
@@ -3616,7 +3561,8 @@ function ConfigureIntegrationsSection({ goTab, allProjects = [] }) {
               key={item.id}
               item={item}
               allProjects={allProjects}
-              defaultOpen={idx === 0}
+              open={isOpen}
+              onToggle={toggle}
               onSaved={reloadInts}
               onTest={testOne}
               onRemove={removeOne}
@@ -3627,7 +3573,8 @@ function ConfigureIntegrationsSection({ goTab, allProjects = [] }) {
           <ProviderConfigCard
             key={item.id}
             item={item}
-            defaultOpen={idx === 0}
+            open={isOpen}
+            onToggle={toggle}
             onSaved={reloadInts}
             onTest={testOne}
             onRemove={removeOne}
@@ -3641,6 +3588,8 @@ function ConfigureIntegrationsSection({ goTab, allProjects = [] }) {
 function GitConnectionConfigCard({
   item,
   defaultOpen,
+  open,
+  onToggle,
   onSaved,
   onTest,
   onRemove,
@@ -3664,6 +3613,18 @@ function GitConnectionConfigCard({
   );
   const [saving, setSaving] = useState(false);
   const [saved, flash] = useFlashSuccess();
+  // S2S-126: ruta de salida de esta conexión
+  const egressKey = JSON.stringify(item.egress ?? null);
+  const [route, setRoute] = useState(() => routeForm(item.egress));
+  const [proxyPassword, setProxyPassword] = useState("");
+  const [routeErr, setRouteErr] = useState({});
+  const [routeTest, setRouteTest] = useState(null);
+  const [testingRoute, setTestingRoute] = useState(false);
+  const hasProxyPassword = !!item.egress?.proxy?.has_password;
+
+  useEffect(() => {
+    setRoute(routeForm(JSON.parse(egressKey)));
+  }, [egressKey]);
 
   useEffect(() => {
     setName(item.name ?? "");
@@ -3681,7 +3642,8 @@ function GitConnectionConfigCard({
     item.options?.publish_issues,
   ]);
 
-  const save = async () => {
+  // Guarda la conexión (con su ruta). Devuelve true si se guardó.
+  const persist = async ({ quiet = false } = {}) => {
     if (!url.trim().startsWith("https://")) {
       toast(
         L("URL inválida", "Invalid URL"),
@@ -3691,8 +3653,11 @@ function GitConnectionConfigCard({
         ),
         true,
       );
-      return;
+      return false;
     }
+    const rErr = validateRoute(route, { password: proxyPassword, hasPassword: hasProxyPassword }, L);
+    setRouteErr(rErr);
+    if (Object.keys(rErr).length) return false;
     setSaving(true);
     try {
       const body = {
@@ -3706,20 +3671,43 @@ function GitConnectionConfigCard({
       };
       if (!item.primary && name.trim()) body.name = name.trim();
       if (token.trim()) body.token = token.trim();
+      body.egress = routePayload(route);
+      if (proxyPassword) body.proxy_password = proxyPassword;
       await api.put(`/api/integrations/${item.id}`, body);
       setToken("");
-      flash();
-      toast(
-        L(
-          `Configuración de ${item.name} guardada`,
-          `${item.name} settings saved`,
-        ),
-      );
+      setProxyPassword("");
+      if (!quiet) {
+        flash();
+        toast(
+          L(
+            `Configuración de ${item.name} guardada`,
+            `${item.name} settings saved`,
+          ),
+        );
+      }
       onSaved?.();
+      return true;
     } catch (e) {
+      const fields = apiFieldErrors(e.detail);
+      if (Object.keys(fields).length) setRouteErr(fields);
       toast(L("No se pudo guardar", "Could not save"), e.message, true);
+      return false;
     } finally {
       setSaving(false);
+    }
+  };
+  const save = () => persist();
+
+  const testRoute = async () => {
+    setRouteTest(null);
+    if (!(await persist({ quiet: true }))) return;
+    setTestingRoute(true);
+    try {
+      setRouteTest(await api.post(`/api/integrations/${item.id}/egress/test`, {}));
+    } catch (e) {
+      setRouteTest({ ok: false, error: e.message });
+    } finally {
+      setTestingRoute(false);
     }
   };
 
@@ -3727,7 +3715,13 @@ function GitConnectionConfigCard({
     <CollapsibleIntegrationCard
       item={item}
       defaultOpen={defaultOpen}
-      sub={item.url}
+      open={open}
+      onToggle={onToggle}
+      sub={
+        item.egress && item.egress.mode !== "system"
+          ? `${item.url} · ${routeSummary(item.egress, L)}`
+          : item.url
+      }
       right={
         <>
           <button
@@ -3804,6 +3798,29 @@ function GitConnectionConfigCard({
             />
           </label>
         </div>
+
+        {/* S2S-128: el aviso del token; tras «Probar ruta» ya va en su resultado */}
+        {item.last_test?.token && !routeTest?.api && <TokenHint token={item.last_test.token} />}
+        <EgressFields
+          value={route}
+          onChange={(r) => {
+            setRoute(r);
+            setRouteTest(null); // el resultado era de la ruta anterior
+          }}
+          errors={routeErr}
+          password={proxyPassword}
+          onPassword={setProxyPassword}
+          hasPassword={hasProxyPassword}
+          onTest={testRoute}
+          testing={testingRoute || saving}
+          testResult={routeTest}
+          connId={item.id}
+          trusted={item.tls_trusted}
+          onTrustChanged={() => {
+            onSaved?.(); // la tarjeta recibe el certificado de confianza nuevo
+            testRoute();
+          }}
+        />
 
         <div
           style={{
@@ -3936,6 +3953,8 @@ function BasecampConfigCard({
   item,
   allProjects = [],
   defaultOpen,
+  open,
+  onToggle,
   onSaved,
   onTest,
   onRemove,
@@ -4082,6 +4101,8 @@ function BasecampConfigCard({
     <CollapsibleIntegrationCard
       item={item}
       defaultOpen={defaultOpen}
+      open={open}
+      onToggle={onToggle}
       sub={L(
         "Project ID, Vault ID (carpeta de documentación), configuración por proyecto y reglas de publicación.",
         "Project ID, Vault ID (documentation folder), per-project mapping, and publishing rules.",
@@ -4733,7 +4754,7 @@ function BasecampConfigCard({
   );
 }
 
-function ProviderConfigCard({ item, defaultOpen, onSaved, onTest, onRemove }) {
+function ProviderConfigCard({ item, defaultOpen, open, onToggle, onSaved, onTest, onRemove }) {
   const { L } = useT();
   const toast = useToast();
   const provider = item.provider || item.id;
@@ -4784,6 +4805,8 @@ function ProviderConfigCard({ item, defaultOpen, onSaved, onTest, onRemove }) {
     <CollapsibleIntegrationCard
       item={item}
       defaultOpen={defaultOpen}
+      open={open}
+      onToggle={onToggle}
       sub={item.url || item.desc}
       right={
         <>

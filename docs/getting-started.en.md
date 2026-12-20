@@ -65,7 +65,7 @@ When you open `http://127.0.0.1:8000` for the first time, a 6-step wizard walks 
 
 Configure or test integrations anytime from **Settings › Integrations**:
 
-- **GitLab:** your instance URL (e.g. `https://gitlab.com`) and a read-only Personal Access Token (`read_api`). Enables remote branches, open merge requests, and pipelines in **Repository**.
+- **GitLab:** your instance URL (e.g. `https://gitlab.com`) and a read-only Personal Access Token (`read_api`). Enables remote branches, open merge requests, and pipelines in **Repository**. If the token lacks a permission, the test says so and links to the page to create a correct one. If your company uses a proxy that inspects HTTPS and its certificate is not installed on the computer, “Test route” lets you trust it for that connection (see `docs/git-egress.md`).
 - **GitHub:** API URL (`https://api.github.com`) and a read-only Personal Access Token (`repo` / `actions:read`). Shows open pull requests and GitHub Actions runs in **Repository**.
 - **Basecamp:** OAuth credentials (`client_id`, `client_secret`, `refresh_token`) and account ID. Lets you publish monthly reports as sprint to-dos from **Artifacts** (always with preview and explicit confirmation).
 

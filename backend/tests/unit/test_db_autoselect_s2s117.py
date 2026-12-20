@@ -49,14 +49,15 @@ def test_save_credentials_replaces_only_that_user(tmp_path: Path, monkeypatch: p
     monkeypatch.setenv("PGUSER", "antes")
     autoselect.save_credentials("postgres", r"a:b\c")
     lines = f.read_text(encoding="utf-8").splitlines()
-    assert lines == ["otro:5432:*:ana:secreto", r"localhost:5432:*:postgres:a\:b\\c", r"127.0.0.1:5432:*:postgres:a\:b\\c"]
+    # Las de Spec2Ship primero (pg_user() toma la primera entrada de localhost:5432); las ajenas se conservan
+    assert lines == [r"localhost:5432:*:postgres:a\:b\\c", r"127.0.0.1:5432:*:postgres:a\:b\\c", "otro:5432:*:ana:secreto"]
     assert os.environ["PGUSER"] == "postgres"
     if os.name != "nt":
         assert stat.S_IMODE(f.stat().st_mode) == 0o600
     # La lectura deshace el escape y encuentra el usuario
     monkeypatch.delenv("PGUSER")
     assert autoselect._pgpass_user() == "postgres"
-    assert autoselect._split_pgpass(lines[1]) == ["localhost", "5432", "*", "postgres", r"a:b\c"]
+    assert autoselect._split_pgpass(lines[0]) == ["localhost", "5432", "*", "postgres", r"a:b\c"]
 
 
 def test_pg_user_prefers_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -95,6 +96,25 @@ def test_decide_auth_needs_credentials(tmp_path: Path, monkeypatch: pytest.Monke
     res = autoselect.decide(tmp_path / "x.db", orch_root=tmp_path)
     assert res["engine"] == "sqlite" and res["needs_credentials"] is True
     assert "contraseña" in res["message"] and "postgres" in res["message"]
+
+
+def test_decide_copy_that_raises_is_a_migration_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """CA-03: si la copia lanza (p. ej. base de solo lectura), el motivo es «falló la copia», no «no se pudo
+    comprobar PostgreSQL», y Spec2Ship sigue en SQLite con el detalle del error."""
+    from app.db import migration
+    monkeypatch.delenv("ORCH_USE_SQLITE", raising=False)
+    monkeypatch.setattr(autoselect, "check_login", lambda *a, **k: "")
+    monkeypatch.setattr(autoselect, "ensure_database", lambda *a, **k: False)
+    monkeypatch.setattr(migration, "sqlite_counts", lambda *a, **k: {"projects": 2, "tasks": 3})
+    monkeypatch.setattr(migration, "postgres_project_count", lambda *a, **k: 0)
+
+    def boom(*a, **k):
+        raise RuntimeError("cannot execute CREATE TABLE in a read-only transaction")
+    monkeypatch.setattr(migration, "migrate_sqlite_to_postgres", boom)
+    res = autoselect.decide(tmp_path / "x.db", orch_root=tmp_path)
+    assert res["engine"] == "sqlite" and res["reason"] == "migration-failed"
+    assert res["message"] == "falló la copia de los datos de SQLite a PostgreSQL"
+    assert "read-only transaction" in res["detail"]
 
 
 def test_decide_keeps_previous_migration_and_notice_mark(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -214,7 +234,7 @@ def test_credentials_wrong_password(client, panel, on_sqlite, monkeypatch: pytes
 def test_credentials_ok_saves_and_restarts(client, panel, on_sqlite, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     seen: dict[str, str] = {}
     monkeypatch.setattr(autoselect, "check_login", lambda url, password=None: seen.update(url=url, pw=password) or "")
-    monkeypatch.setattr(autoselect, "save_credentials", lambda user, pw: seen.update(user=user, saved=pw))
+    monkeypatch.setattr(autoselect, "save_credentials", lambda user, pw, port=None: seen.update(user=user, saved=pw))
     r = client.post("/api/system/database/credentials", json={"password": "buena"}, headers=panel)
     assert r.status_code == 200, r.text
     assert seen == {"url": "postgresql+psycopg://postgres@localhost:5432/spec2ship", "pw": "buena", "user": "postgres", "saved": "buena"}
@@ -231,15 +251,70 @@ def test_credentials_rejects_bad_user(client, panel, on_sqlite) -> None:
     assert r.status_code == 422
 
 
-def test_reset_only_on_windows(client, panel, on_sqlite, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(database_switch, "_is_windows", lambda: False)
-    r = client.post("/api/system/database/reset-postgres", headers=panel)
-    assert r.status_code == 400 and "Windows" in r.json()["detail"]
-    monkeypatch.setattr(database_switch, "_is_windows", lambda: True)
+@pytest.mark.parametrize("windows", [True, False])
+def test_reset_on_every_platform(client, panel, on_sqlite, monkeypatch: pytest.MonkeyPatch, windows: bool) -> None:
+    """S2S-120: también en macOS y Linux (diálogo de administrador o pkexec)."""
+    monkeypatch.setattr(database_switch, "_is_windows", lambda: windows)
     monkeypatch.setattr(database_switch, "_postgres_installed", lambda: True)
-    r = client.post("/api/system/database/reset-postgres", headers=panel)
+    r = client.post("/api/system/database/reset-postgres", json={"confirm": True}, headers=panel)
     assert r.status_code == 200, r.text
     assert on_sqlite == [True]
+
+
+@pytest.mark.parametrize("body", [None, {}, {"confirm": False}])
+def test_reset_needs_the_panel_confirmation(client, panel, on_sqlite, monkeypatch: pytest.MonkeyPatch, body) -> None:
+    """CA-05 en Windows real: Spec2Ship como administrador no recibe UAC; sin confirmar en el panel no se toca nada."""
+    monkeypatch.setattr(database_switch, "_postgres_installed", lambda: True)
+    kw = {} if body is None else {"json": body}
+    r = client.post("/api/system/database/reset-postgres", headers=panel, **kw)
+    assert r.status_code == 400 and "Confirma en el panel" in r.json()["detail"]
+    assert on_sqlite == []
+    assert not (database_switch.ORCH_ROOT / autoselect.SWITCH_NAME).exists()
+
+
+@pytest.mark.parametrize("elevated", [True, False])
+def test_status_says_whether_the_system_will_ask(client, panel, on_sqlite, monkeypatch: pytest.MonkeyPatch,
+                                                 elevated: bool) -> None:
+    """El panel avisa de que no habrá UAC; el paso en curso no pide aceptar un aviso que no va a salir."""
+    monkeypatch.setattr(database_switch, "_is_windows", lambda: True)
+    monkeypatch.setattr(database_switch, "_is_elevated", lambda: elevated)
+    monkeypatch.setattr(database_switch, "_postgres_installed", lambda: True)
+    assert client.get("/api/system/database").json()["elevated"] is elevated
+    r = client.post("/api/system/database/reset-postgres", json={"confirm": True}, headers=panel)
+    assert r.status_code == 200, r.text
+    assert ("UAC" in r.json()["switch"]["step"]) is (not elevated)
+
+
+def test_is_elevated_answers_on_this_machine() -> None:
+    assert database_switch._is_elevated() in (True, False)
+
+
+def test_reset_without_postgres(client, panel, on_sqlite, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(database_switch, "_postgres_installed", lambda: False)
+    r = client.post("/api/system/database/reset-postgres", json={"confirm": True}, headers=panel)
+    assert r.status_code == 400 and "No se encuentra PostgreSQL" in r.json()["detail"]
+    assert on_sqlite == []
+
+
+def test_launch_passes_reset_to_the_unix_script(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    seen: list[list[str]] = []
+    monkeypatch.setattr(database_switch, "_is_windows", lambda: False)
+    monkeypatch.setattr(database_switch, "ORCH_ROOT", tmp_path)
+    monkeypatch.setattr(database_switch.subprocess, "Popen", lambda cmd, **k: seen.append(cmd))
+    database_switch._launch(reset=True)
+    database_switch._launch(reset=False)
+    assert seen[0][1].endswith("switch_database.sh") and seen[0][-1] == "reset"
+    assert seen[1][-1] != "reset"
+
+
+def test_save_credentials_cli_reads_password_from_stdin(tmp_path: Path) -> None:
+    f = tmp_path / "pgpass"
+    env = {**os.environ, "PGPASSFILE": str(f)}
+    r = subprocess.run([sys.executable, "-m", "app.db.autoselect", "save-credentials", "ana"], input="Secreta123\n",
+                       cwd=APP / "backend", capture_output=True, text=True, timeout=60, env=env)
+    assert r.returncode == 0, r.stderr
+    assert f.read_text(encoding="utf-8").splitlines()[0] == "localhost:5432:*:ana:Secreta123"
+    assert "Secreta123" not in r.stdout
 
 
 def test_already_on_postgres_is_rejected(client, panel, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -279,3 +354,16 @@ def test_switch_scripts_exist_and_reset_mode_in_installer() -> None:
     assert "[switch]$ResetPassword" in inst
     assert "if ($ResetPassword) { Invoke-ResetPostgresUnattended; return }" in inst
     assert "if ($ResetPassword) { $argList += '-ResetPassword' }" in inst
+
+
+@pytest.mark.parametrize("engine_pg, shown", [(True, False), (False, True)])
+def test_status_hides_an_old_switch_error_once_on_postgresql(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                             engine_pg: bool, shown: bool) -> None:
+    """S2S-120 CA-05: tras ejecutar a mano el comando que mostró el panel y reiniciar, el panel no sigue en rojo."""
+    import app.db as db
+    monkeypatch.setattr(db, "is_postgresql", lambda *a, **k: engine_pg)
+    monkeypatch.setattr(database_switch, "ORCH_ROOT", tmp_path)
+    monkeypatch.setattr(database_switch, "_postgres_installed", lambda: True)
+    autoselect.write_switch(tmp_path, "error", error="No hay un diálogo de administrador disponible.",
+                            command="install.sh --configure-postgres")
+    assert (database_switch.status()["switch"].get("status") == "error") is shown

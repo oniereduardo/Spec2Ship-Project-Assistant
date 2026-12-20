@@ -5,6 +5,113 @@ El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y e
 
 ## [Sin publicar]
 
+## [0.3.1] - 2026-12-20
+
+### Añadido
+- **Salida de red por conexión de GitLab/GitHub (`S2S-126`):**
+  - Cada conexión elige por dónde sale hacia su servidor: **Sistema** (como hasta ahora), **Red concreta** (Wi-Fi, Ethernet o VPN) o **Proxy** (sin autenticación, Basic, Digest o NTLM, y opcionalmente «llegar al proxy por la red…»). Dos conexiones pueden usar rutas distintas a la vez, aunque apunten al mismo servidor.
+  - La ruta vale para la prueba de conexión, las consultas de MR/PR, pipelines e issues, la publicación y el `git fetch` HTTPS y SSH. Con varios remotos, cada uno sale por la ruta de su conexión.
+  - Falla cerrada: si la red no está (VPN desconectada) o el proxy rechaza el acceso, el error nombra la conexión y la ruta, y nunca se usa otra salida.
+  - «Probar ruta» muestra la red, la IP local, la latencia, el proxy y la llamada a la API. Si hay una VPN activa y la ruta sale por otra red, el panel avisa.
+  - La contraseña del proxy va al llavero del sistema y nunca sale en la API, los registros ni la línea de comandos. Funciona sin permisos de administrador en macOS, Linux y Windows. Detalles en `docs/git-egress.md`.
+  - El proxy también puede pedir **NTLM** (`S2S-127`), como los de empresa con Active Directory. El usuario se escribe como `DOMINIO\usuario` o `usuario@dominio` y se usa solo NTLMv2. Si el proxy pide otro método, el error dice cuáles ofrece.
+  - Si la ruta funciona pero falla la API, el mensaje dice el motivo:
+    - el servidor no completó el saludo TLS;
+    - no respondió a tiempo;
+    - el certificado no se acepta;
+    - la conexión se cortó;
+    - el nombre no se resuelve.
+  - El campo de la contraseña del proxy tiene un botón para verla mientras la escribes.
+- **«Red concreta» con una VPN de túnel completo (`S2S-134`):**
+  - El nombre del servidor se pregunta al DNS de la red elegida, por esa red: un GitLab que solo conoce el DNS de la oficina funciona aunque la VPN haya puesto el suyo. Si ese DNS no lo conoce, el error lo dice con el nombre y el DNS consultado, y nunca se usa otro DNS.
+  - En macOS, si la VPN se lleva todo el tráfico, «Probar ruta» lo explica y ofrece «Permitir salir por en0 aunque haya VPN». Con la contraseña de administrador, una sola vez, un servicio de sistema mantiene una ruta que solo usan las conexiones de Spec2Ship por esa red. La VPN y el resto de programas siguen igual.
+  - El servicio rehace la ruta al cambiar de red o reconectar la VPN, y se desinstala solo cuando ya no hace falta. Detalles en `docs/git-egress.md`.
+  - Si la VPN bloquea el DNS fuera de su túnel (OpenVPN en Windows, `block-outside-dns`), «Probar ruta» lo dice en lugar de «el DNS no responde». La conexión puede fijar la **IP del servidor**: va a esa IP por la red elegida sin preguntar el nombre, y el certificado se sigue comprobando con el nombre (`S2S-135`).
+- **Certificados de confianza y permisos del token en las conexiones GitLab/GitHub (`S2S-128`):**
+  - Spec2Ship confía en los certificados del sistema (llavero de macOS, almacén de Windows, OpenSSL en Linux): con el raíz del proxy de la empresa instalado en el equipo, la API y el `git fetch` funcionan sin hacer nada más.
+  - Si el certificado no se acepta, «Probar ruta» lo muestra (emisor, sujeto, validez y huella SHA-256) con «Confiar en este certificado», «Importar certificado raíz (.pem/.cer)» y «Dejar de confiar». La confianza es de una sola conexión, solo se da desde un navegador emparejado y nunca desactiva la verificación del certificado ni del nombre del servidor.
+  - Si el servidor cambia de certificado, vuelve a fallar con el nuevo a la vista.
+  - El aviso de permisos dice qué le falta al token (`read_api` en GitLab, `repo` en GitHub) aunque la prueba pase, y enlaza a la página para crear uno con los permisos marcados. Detalles en `docs/git-egress.md`.
+- **Preparar el acceso a PostgreSQL desde el panel en macOS y Linux (`S2S-120`):**
+  - En Ajustes › Sistema › Base de datos, «Preparar el acceso» crea tu usuario de PostgreSQL con una contraseña nueva y la base `spec2ship`, guarda la contraseña en `~/.pgpass` y reinicia Spec2Ship, que copia tus datos de SQLite.
+  - Pide permiso con el diálogo del sistema: la contraseña de administrador en macOS (no hace falta con PostgreSQL de Homebrew) y polkit (`pkexec`) en Linux. Sin escritorio, el panel muestra el comando para la terminal.
+  - La contraseña nunca va en la línea de comandos de ningún proceso.
+- **Proyectos lógicos y nuevo OnboardingWizard (`#1180`, `#1181`, `#1182`):**
+  - Modelo, migraciones SQLite/PostgreSQL, metodologías por proyecto lógico, endpoints y representación en el grafo.
+  - Pestaña *Ajustes › Configurar Proyectos* con autoconfiguración y estado por proyecto, más un `OnboardingWizard` modular de 8 pasos con detección real de 20 agentes, importación de reglas/skills y servidores MCP (incluyendo Codex TOML) y creación manual de guías.
+- **Memoria, artefactos y grafo en vivo (`S2S-104`, `S2S-089`):**
+  - Lecciones persistidas al cerrar tareas, búsqueda híbrida y acceso vía MCP y CLI (`orch docs`, `orch skills`, `orch artifact show`) a artefactos, guías y skills.
+  - Iluminación de arista principal → objetivo y pulso en nodos ante llamadas HTTP de agentes.
+- **Orquestación de autoejecución multi-agente y adaptadores CLI (`#1177`):**
+  - Cola FIFO, revisión cruzada, barrera de commit y bloqueos de archivos entre agentes.
+  - Ejecutor CLI sin interfaz configurable por proyecto en *Ajustes › Configurar agentes*: soporte para Antigravity CLI (`agy -p` priorizando el CLI real sobre el shim Electron del IDE), OpenCode (`opencode run --format json` heredando el modelo activo de la TUI), Kilo CLI (`kilo run --auto`), puente PTY + herramientas MCP (`check_inbox`, `reply_inbox`) para Freebuff CLI y agentes TUI.
+  - Formulario de añadir/editar agentes alineado con los 20 perfiles reales del backend (modos **Automático Hook/Plugin**, **MCP / CLI**, **Manual** y **Sin buzón**, y estado del binario CLI detectado).
+- **Chat interactivo con agentes (`S2S-103`, `#1177`):**
+  - Conversión de orientaciones del chat en tareas desde el panel y asignación automática de mensajes a «cualquier agente».
+  - Respuesta automática desde el chat con animación tipo WhatsApp persistente al cerrar/reabrir la ventana, estado real **En línea** / **Pensando** en tarjetas y cabecera del chat, respuestas limpias sin trazas de terminal ni duplicados y marcado de lectura en 1 s (incluidos mensajes largos).
+
+### Corregido
+- **Chat y paneles laterales (`#1177`):**
+  - Eliminado el *tile blanking* en macOS al hacer scroll rápido en el panel del chat retirando el `backdrop-filter` redundante sobre `.liquid-glass.panel-overlay`.
+  - Corregido el cuelgue de `opencode run` eliminando `api.session.synthetic(...)` del plugin `orch-inbox.js` de OpenCode 2.x.
+  - Normalización y fusión de alias cortos (ej. `Kilo` → `Kilo CLI`) en `touch()` y `list_agents()` para evitar tarjetas duplicadas.
+- **Compatibilidad Windows, macOS y CI (`#1177`, `S2S-114`):**
+  - Imports opcionales de `fcntl`/`termios` en `runner.py`, rutas POSIX en `docs_router.py`, expansión segura `${ARGS[@]+"${ARGS[@]}"}` en `uninstall.sh` (Bash 3.2 en macOS), filtro de proyectos lógicos sin `path` en `bin/orch`, traducciones `errors_i18n.py` completas y aislamiento de `agent_runner_permissions` en tests.
+- **Windows: Spec2Ship no arrancaba tras el asistente de bienvenida si un proyecto tenía «·», tildes o ñ (`S2S-133`).** El asistente guardaba `project.json` con la codificación del sistema (cp1252) y el siguiente arranque fallaba al leerlo como UTF-8 («Application startup failed»). Ahora se guarda en UTF-8; los que ya estaban en cp1252 se leen y se reescriben en UTF-8 al arrancar, y un `project.json` ilegible ya no impide arrancar (se omite con un aviso en el log). Una prueba comprueba que ninguna lectura o escritura de texto del backend deja la codificación al sistema.
+- **Restablecer el acceso a PostgreSQL pide confirmación en el panel (`S2S-117`).** En Windows, «Restablecer la contraseña» cambiaba la contraseña de «postgres» y pasaba los datos a PostgreSQL sin dar opción de cancelar: la única pregunta era el aviso de UAC, y Windows no lo muestra cuando Spec2Ship se ejecuta como administrador. Ahora el panel explica qué va a pasar (contraseña nueva, reinicio y copia de proyectos y tareas; SQLite se conserva) y espera a que lo aceptes; si Spec2Ship es administrador, avisa de que el sistema no volverá a preguntar. Lo mismo para «Preparar el acceso» en macOS y Linux. El backend no hace nada sin esa confirmación.
+- **Salida por red concreta o proxy: la API de GitLab/GitHub ya no se corta (`S2S-126`).** Por la pasarela local, las peticiones HTTPS llevaban la cabecera `Host` de la pasarela (`127.0.0.1:<puerto>`) en lugar de la del servidor. Un servidor que cierra las peticiones a hosts desconocidos (nginx con `444`) cortaba la conexión sin responder: «el servidor o el proxy cortaron la conexión», en cualquier red y con cualquier proxy.
+- **«Probar ruta» dice qué respondió el proxy cuando no abre la conexión (`S2S-126`).** Antes solo decía «el proxy no abrió la conexión con el servidor». Ahora indica el código del proxy y, si es Squid, su motivo, con qué hacer: destino no permitido (403, `ERR_ACCESS_DENIED`), nombre que el proxy no resuelve (`ERR_DNS_FAIL`) o servidor que no alcanza (502/503/504, `ERR_CONNECT_FAIL`), que suele ser un servidor que solo existe en otra red.
+- **Windows: los scripts ya no dejan variables en la consola (`S2S-132`).** `start.ps1`, `stop.ps1`, `uninstall.ps1` y `orch-update.ps1` corren en la consola del usuario y dejaban en ella `ORCH_ROOT`, `ORCH_PORT`, `ORCH_DATABASE_URL` y la carpeta de PostgreSQL en el `PATH`. Una `ORCH_DATABASE_URL` vieja hacía que el siguiente arranque en esa consola se saltara la detección de la base de datos. Ahora cada script devuelve la consola a como estaba al terminar, también si sale con un error; el backend sigue heredando lo que necesita.
+- **Puerto de PostgreSQL en Windows (`S2S-132`):** `start.ps1` y `stop.ps1` ya no dejan `ORCH_PG_PORT` fijada en la consola, que mandaba sobre `config.json` aunque este cambiara (Spec2Ship buscaba PostgreSQL en el 5432 estando en el 5433). Si se instaló con el PostgreSQL 16 parado, al arrancar se detecta el puerto del PostgreSQL 16 o posterior en marcha y se guarda. La comprobación de respaldo de `start.ps1` y su mensaje usan el puerto de `config.json`.
+- **Selector de proyecto con la barra lateral contraída (`S2S-131`):** ya no expande la barra; la lista de proyectos se abre como menú flotante a su derecha y se cierra al elegir, al pulsar fuera o con Escape.
+- **Tirador de la barra lateral (`S2S-130`):** al contraer o expandir el menú, el botón del borde se desplaza a la vez que la barra; antes saltaba de golpe a su sitio porque otra regla de estilos le quitaba la animación. Con la ventana a 820 px o menos, donde no hay tirador, vuelve a estar el botón «Contraer menú» en el pie.
+- **Emparejar el navegador en Windows (`S2S-129`):** la ventana con el código no aparecía, porque PowerShell fallaba en silencio, y el panel pedía un código que nunca llegó. Ahora la abre el propio Spec2Ship, encima del navegador y con los acentos bien, y si Windows no puede mostrarla el panel lo dice. Sin emparejar, la tarjeta de la base de datos no dejaba poner la contraseña.
+- **Paso de SQLite a PostgreSQL (`S2S-117`):** si la copia de los datos falla con un error de PostgreSQL (por ejemplo, una base de solo lectura), el panel dice «falló la copia de los datos de SQLite a PostgreSQL» con el error real; antes decía «no se pudo comprobar PostgreSQL».
+- **`uninstall.ps1` no podía borrar la carpeta de datos (`S2S-114`):** parar el backend no bastaba. Seguían usando la carpeta el Python base que lanza el `python.exe` del venv (p. ej. el MCP de Spec2Ship abierto por un agente), procesos con una DLL o un `.pyd` cargado de ella y programas con archivos abiertos.
+  - Antes de quitar nada, el desinstalador busca quién usa la carpeta: por ruta, por módulos cargados y con el Restart Manager de Windows para los archivos abiertos.
+  - Cierra lo que es de Spec2Ship (Python, Node, git) y nombra el resto con su PID y su ventana. Con `-Yes` sale sin tocar nada; sin `-Yes` espera a que lo cierres.
+  - Si aun así queda la carpeta, por ejemplo porque una terminal o un editor está abierto dentro, lo explica y lista los archivos que quedan.
+  - El CI lo prueba con un programa ajeno que tiene un archivo abierto y con un Python que tiene una DLL cargada de la carpeta.
+- **«Preparar el acceso» a PostgreSQL en macOS (`S2S-120`):** solo se da por PostgreSQL de Homebrew (sin pedir contraseña de administrador) el del puerto que usa Spec2Ship. Con Homebrew en el 5432 y Spec2Ship en otro PostgreSQL de sistema, ahora sí aparece el diálogo de administrador; antes fallaba.
+- **Acceso temporal de administración a PostgreSQL (`S2S-120`):** al preparar el acceso con permisos de administrador, el `pg_hba.conf` que se abre temporalmente es el del PostgreSQL del puerto de Spec2Ship. Antes era el del primer PostgreSQL en marcha, que con Homebrew en el 5432 podía ser otro.
+- **Tarjeta de la base de datos (`S2S-120`):** cuando Spec2Ship ya está en PostgreSQL, el panel deja de mostrar el error de un intento anterior. Antes, tras ejecutar a mano el comando que el panel indicó (Linux sin escritorio) y reiniciar, la tarjeta seguía en rojo pidiendo ese comando.
+- **Instalador de macOS y Linux (`S2S-119`):**
+  - En Fedora y Arch sin systemd (contenedores, WSL), el PostgreSQL del sistema se inicializa con `initdb` y se arranca con `pg_ctl`; antes quedaba parado. En Fedora, los paquetes `postgresql16-server` solo se usan si se añadió el repositorio de postgresql.org. El CI lo prueba en contenedores `fedora` y `archlinux`.
+  - Igual que en Windows, pregunta primero por todo lo que falta y después lo instala con una barra de progreso: porcentaje, tiempo y lo que suele tardar.
+  - Sin terminal (CI, registro) muestra un aviso cada 30 s. Las dependencias del backend y del panel también muestran progreso; antes pasaban minutos sin que se viera nada.
+  - Cada paso guarda su registro en `logs/install-<paso>.log`.
+  - `sudo` pide la contraseña una sola vez, al principio.
+  - Con `curl … | bash` ahora sí pregunta: lee las respuestas desde la terminal. Antes nunca ofrecía instalar lo que faltaba.
+  - Deja PostgreSQL listo para Spec2Ship: arranca el servicio (en Fedora y Arch también inicializa el clúster), crea en Linux tu usuario con una contraseña generada en `~/.pgpass`, permite su acceso por contraseña en `pg_hba.conf` cuando hace falta (Fedora usa `ident`) y crea la base `spec2ship`. Antes quedaba instalado pero inaccesible y Spec2Ship se quedaba en SQLite.
+  - Nuevo `install.sh --configure-postgres` para repararlo sin reinstalar, y `ORCH_ASSUME_YES=1` para instalaciones desatendidas.
+- **PostgreSQL 16 junto a otro PostgreSQL en el puerto 5432 (`S2S-123`):**
+  - En un Windows con PostgreSQL 14 en el 5432, la instalación de PostgreSQL 16 fallaba con «el puerto ya está ocupado» y Spec2Ship se quedaba en SQLite.
+  - Ahora el instalador dice qué ocupa el 5432 e instala PostgreSQL 16 en el primer puerto libre entre 5433 y 5440, sin tocar el otro PostgreSQL ni sus credenciales. En Debian/Ubuntu usa el puerto del clúster nuevo (`pg_lsclusters`), y en Homebrew mueve `postgresql@16` a un puerto libre.
+  - Si PostgreSQL 16 ya estaba instalado en otro puerto, lo detecta.
+  - El puerto se guarda en `config.json` (`pg_port`, o la variable `ORCH_PG_PORT`). Lo usan el arranque, el paso automático de SQLite a PostgreSQL, `pgpass`, la tarjeta *Base de datos* (que lo muestra), el restablecimiento del acceso y la desinstalación. Sin puerto guardado todo sigue en el 5432.
+  - Con un `psql` antiguo en el PATH, el instalador de Windows usa las herramientas del PostgreSQL 16, y ya no ve como «desactualizado» al 16 recién instalado.
+- **Git mínimo 2.29 (`S2S-122`):**
+  - El repositorio de Spec2Ship usa SHA-256, y un Git anterior a 2.29 no lo entiende: con Git 2.22, `git clone` fallaba con «protocol error: unexpected '…' HEAD». Los instaladores lo daban por bueno porque pedían Git 2.0.
+  - Los instaladores de Windows, macOS y Linux piden ahora Git 2.29 o superior y ofrecen actualizarlo antes de descargar el código. En Windows usan `winget upgrade` (o instalan la versión actual si ese Git no lo instaló winget). Si el PATH usa antes un Git antiguo, dicen cuál es y cómo quitarlo.
+  - `orch update` y la actualización desde el panel avisan de un Git antiguo en lugar de fallar al descargar.
+  - El CI comprueba con Git real que el mínimo clona, trae los tags, se ancla a uno y hace `pull`, y que la 2.28 no lo consigue.
+- **PostgreSQL 16 y Git 2.29 en cualquier Linux habitual (`S2S-125`):**
+  - En Ubuntu 22.04 (PostgreSQL 14), Debian 12 (15) y RHEL, Rocky y AlmaLinux 9 (13), el instalador instalaba esa versión, avisaba de que no era la 16 y Spec2Ship se quedaba en SQLite.
+  - Ahora añade el repositorio oficial de postgresql.org e instala PostgreSQL 16 junto al que ya hubiera. El antiguo no se toca. Antes de instalar dice qué repositorio va a añadir, y solo lo añade si aceptas.
+  - En Ubuntu 20.04, Git 2.25 no podía descargar Spec2Ship. Ahora se actualiza desde el PPA oficial `git-core`.
+  - Si postgresql.org ya no publica para tu versión del sistema, avisa y no deja una fuente rota en apt.
+  - El repositorio se añade siempre con su clave (`signed-by`). Ya no se usa el script de `postgresql-common`: el de Ubuntu 22.04 necesitaba `gnupg` y, si faltaba, dejaba una fuente sin clave que hacía fallar todos los `apt-get update`. Si `apt-get update` falla con la fuente nueva, se quita.
+  - Si al instalar PostgreSQL 16 junto a otro no se crea su clúster, el instalador lo crea. Antes Spec2Ship acababa en el PostgreSQL antiguo del puerto 5432.
+  - Con `systemctl` instalado pero sin systemd en marcha (contenedores, WSL), PostgreSQL arranca con su script de inicio. Antes la preparación se cortaba ahí.
+  - El instalador usa el `psql` del PostgreSQL 16 aunque el del `PATH` sea más antiguo.
+  - Con dos PostgreSQL en el mismo equipo, el usuario y la base `spec2ship` se crean en el de Spec2Ship. Antes podían acabar en el que ocupaba el 5432.
+  - En macOS y Linux la pregunta de PostgreSQL viene marcada en «Sí», como en Windows.
+  - El CI lo comprueba en contenedores limpios de Debian 12, Ubuntu 22.04 (con un PostgreSQL 14 en el 5432), AlmaLinux 9 y Ubuntu 20.04.
+- **Una `PGPASSWORD` antigua ya no deja a Spec2Ship en SQLite (`S2S-124`):**
+  - PostgreSQL usa antes la variable de entorno `PGPASSWORD` que la contraseña guardada en `pgpass`. Si el equipo tenía una `PGPASSWORD` de sistema con otra contraseña, Spec2Ship se quedaba en SQLite con «PostgreSQL rechaza la contraseña», y guardarla desde el panel no lo arreglaba.
+  - Ahora, si PostgreSQL rechaza esa variable pero acepta la contraseña guardada, Spec2Ship la ignora y avisa en la tarjeta *Base de datos*. No borra ni cambia la variable: puede usarla otro programa.
+  - El instalador de Windows avisa si encuentra una `PGPASSWORD` de sistema distinta.
+
 ## [0.3.0] - 2026-12-08
 
 ### Añadido

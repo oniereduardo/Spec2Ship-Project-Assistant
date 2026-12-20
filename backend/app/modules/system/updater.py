@@ -58,6 +58,25 @@ def _git(*args: str, timeout: int = 15) -> subprocess.CompletedProcess[str]:
     )
 
 
+# S2S-122: el repositorio usa SHA-256; un Git anterior no lo entiende y fetch/checkout fallan con «protocol error».
+# Mismo mínimo que install.sh (MIN_GIT) e install-windows.ps1 ($script:MinVersions.git).
+MIN_GIT = "2.29.0"
+
+
+def git_version() -> str:
+    """Versión del git que usará la actualización ('' si no hay git)."""
+    try:
+        r = subprocess.run(["git", "--version"], capture_output=True, text=True, timeout=5)
+    except Exception:
+        return ""
+    m = re.search(r"(\d+\.\d+(?:\.\d+)?)", r.stdout or "")
+    return m.group(1) if (r.returncode == 0 and m) else ""
+
+
+def git_too_old(version: str) -> bool:
+    return bool(version) and is_newer(MIN_GIT, version)
+
+
 DIRTY_FILES_LIMIT = 10
 
 
@@ -138,6 +157,7 @@ def _enrich(state: dict[str, Any]) -> dict[str, Any]:
     git_ok = is_git_repo()
     slug = _repo_slug()
     dirty_files = _dirty_files()
+    gver = git_version() if git_ok else ""
     out: dict[str, Any] = {
         "status": "idle",
         "current_version": cur,
@@ -160,6 +180,9 @@ def _enrich(state: dict[str, Any]) -> dict[str, Any]:
         "can_auto_update": git_ok,
         "dirty": bool(dirty_files),
         "dirty_files": dirty_files,
+        "git_version": gver,
+        "git_min": MIN_GIT,
+        "git_outdated": git_too_old(gver),
         "repo_slug": slug,
         "repo_url": f"https://github.com/{slug}",
         "pid": os.getpid(),
@@ -411,6 +434,9 @@ def start_apply() -> dict[str, Any]:
         dirty_files = _dirty_files()
         if dirty_files:
             raise ValueError(f"Hay cambios locales sin guardar en el repositorio de Spec2Ship: {', '.join(dirty_files)}")
+        gver = git_version()
+        if git_too_old(gver):
+            raise ValueError(f"Git {gver} es anterior a {MIN_GIT} y no puede descargar las actualizaciones de Spec2Ship: actualiza Git")
         tag = str(st.get("tag") or "").strip()
         if not tag:
             raise ValueError("Falta la etiqueta de la actualización a aplicar")

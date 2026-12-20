@@ -98,7 +98,9 @@ $script:TaskResumeName = 'OrchestratorInstallResume'
 $script:MinVersions = @{
   python     = '3.11.0'
   node       = '18.0.0'
-  git        = '2.0.0'
+  # S2S-122: el repositorio usa SHA-256; un Git anterior a 2.29 no lo entiende y «git clone» falla con
+  # «protocol error: unexpected '<64 caracteres> HEAD'». Comprobado en CI (job «Git mínimo» de ci.yml).
+  git        = '2.29.0'
   postgresql = '16.0.0'
 }
 
@@ -551,6 +553,7 @@ function Find-GitInfo {
     return @{
       installed = $true
       version   = $ver
+      path      = (Get-Command 'git' -ErrorAction SilentlyContinue | Select-Object -First 1).Source
       ok        = $meets
       outdated  = (-not $meets)
     }
@@ -561,14 +564,38 @@ function Find-GitInfo {
   }
 }
 
+# S2S-122: por qué el Git encontrado no sirve y cómo arreglarlo (antes de llegar a un «git clone» que falla)
+function Get-GitRequirementMessage($Info) {
+  $min = $script:MinVersions.git
+  if (-not $Info.installed) { return "Falta Git $min o superior. Instálalo desde https://git-scm.com/download/win y vuelve a ejecutar el instalador." }
+  $msg = "Git $($Info.version) es anterior a $min y no puede descargar Spec2Ship (su repositorio usa SHA-256)."
+  $bundled = 'C:\Program Files\Git\cmd\git.exe'
+  if ($Info.path -and (Test-Path $bundled) -and ($Info.path -ne $bundled)) {
+    $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    $other = [regex]::Match([string](& $bundled --version 2>$null), '\d+\.\d+(\.\d+)?').Value
+    $ErrorActionPreference = $prev
+    if ($other -and (Test-VersionGte $other $min)) {
+      return "$msg Tienes Git $other en $bundled, pero el PATH usa antes $($Info.path). Quita esa carpeta del PATH (o desinstala ese Git) y vuelve a ejecutar el instalador."
+    }
+  }
+  return "$msg Actualízalo (winget upgrade --id Git.Git -e, o https://git-scm.com/download/win) y vuelve a ejecutar el instalador."
+}
+
 function Find-PostgresInfo {
   $psqlCmd = Get-Command 'psql' -ErrorAction SilentlyContinue
   $psqlPath = if ($psqlCmd) { $psqlCmd.Source } else { $null }
-  if (-not $psqlPath -and (Test-IsWindowsPlatform)) {
-    $pgDirs = Get-ChildItem 'C:\Program Files\PostgreSQL' -Directory -ErrorAction SilentlyContinue | Sort-Object Name -Descending
+  if (Test-IsWindowsPlatform) {
+    # S2S-123: la versión más nueva de Program Files, aunque el PATH tenga el psql de un PostgreSQL más antiguo
+    # (con 14 y 16 instalados, el 16 recién instalado no debe verse como «desactualizado»)
+    $pgDirs = Get-ChildItem 'C:\Program Files\PostgreSQL' -Directory -ErrorAction SilentlyContinue |
+      Sort-Object { [int]($_.Name -replace '[^0-9].*$', '0') } -Descending
     foreach ($d in $pgDirs) {
       $cand = Join-Path $d.FullName 'bin\psql.exe'
-      if (Test-Path $cand) { $psqlPath = $cand; break }
+      if (-not (Test-Path $cand)) { continue }
+      if (-not $psqlPath) { $psqlPath = $cand; break }
+      $pathMajor = [int]((Get-PostgresMajorFromPath $psqlPath) -replace '[^0-9].*$', '0')
+      if ([int]($d.Name -replace '[^0-9].*$', '0') -gt $pathMajor) { $psqlPath = $cand }
+      break
     }
   }
   if (-not $psqlPath) {
@@ -725,6 +752,10 @@ $script:ToolSeconds = @{ git = 90; node = 90; python = 120; postgresql = 300 }
 $script:ToolTimeText = @{ git = '1-2 min'; node = '1-2 min'; python = '1-3 min'; postgresql = '3-6 min' }
 # winget: «ya instalado» o «sin actualización aplicable» no son fallos
 $script:WingetOkCodes = @(0, -1978335189, -1978335135)
+# S2S-122: herramientas instaladas pero antiguas: «winget install» respondería «ya instalado» sin actualizar
+$script:UpgradeTools = @()
+# winget upgrade sin nada que hacer: el paquete no lo instaló winget (-1978335212) o no ve actualización (-1978335189)
+$script:WingetUpgradeFallbackCodes = @(-1978335212, -1978335189)
 
 function Format-Elapsed([int]$Seconds) {
   if ($Seconds -lt 60) { return "$Seconds s" }
@@ -749,7 +780,7 @@ function ConvertTo-CmdArg([string]$Value) {
 # archivo de opciones temporal (no en la línea de comandos, que ven otros procesos); se borra al terminar.
 function New-PostgresOptionFile([string]$Password) {
   $file = Join-Path ([System.IO.Path]::GetTempPath()) ('s2s-pg-' + [guid]::NewGuid().ToString('N') + '.ini')
-  Write-Utf8NoBom -Path $file -Text ("superpassword=$Password`nserverport=5432`n")
+  Write-Utf8NoBom -Path $file -Text ("superpassword=$Password`nserverport=$($script:PgPort)`n")
   return $file
 }
 
@@ -759,20 +790,22 @@ function Install-ToolWithWinget {
     [int]$Index = 1,
     [int]$Total = 1,
     [int]$HeartbeatSeconds = 30,
-    [int]$PollMilliseconds = 1000
+    [int]$PollMilliseconds = 1000,
+    [switch]$NoUpgrade
   )
   $edu = Get-ToolEducation $Tool
+  $verb = if (-not $NoUpgrade -and $script:UpgradeTools -contains $Tool) { 'upgrade' } else { 'install' }
   if (-not $edu.winget_id) { return $false }
   $timeText = $script:ToolTimeText[$Tool]
   if ($WhatIf) {
-    Write-Host "  [WHATIF] Ejecutaría: winget install --id $($edu.winget_id) --exact --accept-source-agreements --accept-package-agreements ($timeText)" -ForegroundColor DarkGray
+    Write-Host "  [WHATIF] Ejecutaría: winget $verb --id $($edu.winget_id) --exact --accept-source-agreements --accept-package-agreements ($timeText)" -ForegroundColor DarkGray
     return $true
   }
   if (-not (Get-Command 'winget' -ErrorAction SilentlyContinue)) {
     Write-Warn "winget no está disponible en este equipo. Instala $($edu.title) manualmente desde: $($edu.url)"
     return $false
   }
-  $wingetArgs = @('install', '--id', $edu.winget_id, '--exact', '--source', 'winget',
+  $wingetArgs = @($verb, '--id', $edu.winget_id, '--exact', '--source', 'winget',
     '--accept-source-agreements', '--accept-package-agreements')
   $optionFile = $null
   if ($Tool -eq 'postgresql' -and $script:PgNewPassword) {
@@ -788,7 +821,8 @@ function Install-ToolWithWinget {
   $titleShort = ($edu.title -split ' \(')[0]
 
   Write-Host ''
-  Write-Host "  → Instalando $titleShort ($Index de $Total) con winget · suele tardar $timeText." -ForegroundColor Cyan
+  $doing = if ($verb -eq 'upgrade') { 'Actualizando' } else { 'Instalando' }
+  Write-Host "  → $doing $titleShort ($Index de $Total) con winget · suele tardar $timeText." -ForegroundColor Cyan
   Write-Host '    No cierres esta ventana: aunque no veas cambios, la instalación sigue en marcha.' -ForegroundColor Yellow
   $started = Get-Date
   $code = 1
@@ -822,6 +856,12 @@ function Install-ToolWithWinget {
   if ($Index -ge $Total) { Write-Progress -Id 1 -Activity 'Instalando herramientas' -Completed }
   Refresh-SessionPath
   $took = Format-Elapsed ([int]((Get-Date) - $started).TotalSeconds)
+  if ($verb -eq 'upgrade' -and $script:WingetUpgradeFallbackCodes -contains [int]$code) {
+    # No lo instaló winget o no ve actualización: se instala la versión actual de Git for Windows
+    Write-Info "    winget no puede actualizar esa instalación ($code); se instala la versión actual."
+    return (Install-ToolWithWinget -Tool $Tool -Index $Index -Total $Total -HeartbeatSeconds $HeartbeatSeconds `
+      -PollMilliseconds $PollMilliseconds -NoUpgrade)
+  }
   $ok = $script:WingetOkCodes -contains [int]$code
   if ($ok) {
     Write-Ok "$titleShort instalado · 100 % · $took."
@@ -851,7 +891,132 @@ function Install-ToolQueue([string[]]$Tools) {
 
 $script:PgNewPassword = $null
 $script:DbResult = $null
-$script:OrchPgUrl = 'postgresql+psycopg://localhost:5432/spec2ship'  # la que detecta start.ps1
+# S2S-123: puerto del PostgreSQL de Spec2Ship. 5432 salvo que otro PostgreSQL (u otro programa) ya lo ocupe: entonces
+# PostgreSQL 16 se instala en el primer puerto libre de 5433-5440 y el puerto se guarda en config.json («pg_port»),
+# donde lo leen start.ps1 (bin\_env.ps1), el backend y el panel. El PostgreSQL que ya había no se toca.
+$script:PgPort = 5432
+$script:PgPortCandidates = 5433..5440
+
+function Get-OrchPgUrl { return "postgresql+psycopg://localhost:$($script:PgPort)/spec2ship" }
+
+function Get-SavedPgPort {
+  if ($env:ORCH_PG_PORT -match '^\d+$') { return [int]$env:ORCH_PG_PORT }
+  $cfgPath = Join-Path $script:Root 'config.json'
+  if (Test-Path $cfgPath) {
+    try { $v = (Get-Content -Raw -Encoding UTF8 $cfgPath | ConvertFrom-Json).pg_port; if ($v) { return [int]$v } } catch { }
+  }
+  return 5432
+}
+
+# Guarda el puerto en config.json (conserva el resto de claves) y lo exporta para los pasos siguientes.
+function Save-OrchPgPort([int]$Port) {
+  $script:PgPort = $Port
+  $env:ORCH_PG_PORT = [string]$Port
+  if ($WhatIf) { return }
+  $cfgPath = Join-Path $script:Root 'config.json'
+  $cfg = $null
+  if (Test-Path $cfgPath) { try { $cfg = Get-Content -Raw -Encoding UTF8 $cfgPath | ConvertFrom-Json } catch { $cfg = $null } }
+  if (-not $cfg) {
+    if ($Port -eq 5432) { return }  # nada que guardar: 5432 es el valor por defecto
+    $cfg = [pscustomobject]@{}
+  }
+  if ($cfg.PSObject.Properties['pg_port'] -and [int]$cfg.pg_port -eq $Port) { return }
+  New-Item -ItemType Directory -Force -Path $script:Root | Out-Null
+  $cfg | Add-Member -Force -NotePropertyName pg_port -NotePropertyValue $Port
+  Write-Utf8NoBom -Path $cfgPath -Text ($cfg | ConvertTo-Json -Depth 10)
+}
+
+# Qué escucha en un puerto TCP local: @{ pid; name; path } o $null si está libre.
+function Get-PortListener([int]$Port) {
+  if (-not (Test-IsWindowsPlatform)) { return $null }
+  $c = Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction SilentlyContinue | Select-Object -First 1
+  if (-not $c) { return $null }
+  $proc = Get-Process -Id $c.OwningProcess -ErrorAction SilentlyContinue
+  $path = if ($proc) { try { $proc.Path } catch { $null } } else { $null }
+  return @{ pid = [int]$c.OwningProcess; name = $(if ($proc) { $proc.ProcessName } else { '?' }); path = $path }
+}
+
+# Versión mayor de un PostgreSQL a partir de la ruta de su postgres.exe (…\PostgreSQL\14\bin\postgres.exe → '14').
+function Get-PostgresMajorFromPath([string]$Path) {
+  $m = [regex]::Match([string]$Path, '[\\/]PostgreSQL[\\/](\d+(\.\d+)?)[\\/]', 'IgnoreCase')
+  if ($m.Success) { return $m.Groups[1].Value }
+  return ''
+}
+
+# Elige el puerto para un PostgreSQL 16 nuevo: 5432 si está libre; si no, el primero libre de 5433-5440 ($null si no
+# queda ninguno). Explica qué ocupa el 5432.
+function Select-PostgresPort {
+  $owner = Get-PortListener 5432
+  if (-not $owner) { return 5432 }
+  $free = $script:PgPortCandidates | Where-Object { -not (Get-PortListener $_) } | Select-Object -First 1
+  $isPg = ("$($owner.name)" -match '^postgres') -or ("$($owner.path)" -match 'postgres')
+  $what = if ($isPg) {
+    $ver = Get-PostgresMajorFromPath $owner.path
+    if ($ver) { "PostgreSQL $ver" } else { 'otro PostgreSQL' }
+  } else { "el programa «$($owner.name)»" }
+  if (-not $free) {
+    Write-Warn "El puerto 5432 lo usa $what y los puertos 5433-5440 también están ocupados: PostgreSQL 16 no tiene dónde escuchar."
+    return $null
+  }
+  Write-Info "  Ya hay $what en el puerto 5432: PostgreSQL 16 se instalará en el puerto $free y no se tocará lo que ya tienes."
+  return [int]$free
+}
+
+# Puerto en el que escucha de verdad un servicio en marcha: el de su proceso (pg_ctl) o el de sus hijos (postgres.exe).
+function Get-ServiceListenPort([string]$Name) {
+  if (-not (Test-IsWindowsPlatform)) { return $null }
+  $svcPid = (Get-CimInstance Win32_Service -Filter "Name='$Name'" -ErrorAction SilentlyContinue).ProcessId
+  if (-not $svcPid) { return $null }
+  $pids = @([int]$svcPid) + @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$svcPid" -ErrorAction SilentlyContinue |
+    ForEach-Object { [int]$_.ProcessId })
+  $c = Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Where-Object { $pids -contains $_.OwningProcess } |
+    Sort-Object LocalPort | Select-Object -First 1
+  if ($c) { return [int]$c.LocalPort }
+  return $null
+}
+
+# Servicios de PostgreSQL de Windows con su versión, carpeta de datos y puerto: el que escucha si está en marcha, si no
+# el de postgresql.conf. «port» queda vacío si no se sabe (nunca se supone 5432: pisaría el puerto elegido, S2S-123).
+function Get-PostgresServices {
+  if (-not (Test-IsWindowsPlatform)) { return @() }
+  $list = @()
+  foreach ($svc in @(Get-Service -Name 'postgresql*' -ErrorAction SilentlyContinue)) {
+    $image = [string](Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\$($svc.Name)" -ErrorAction SilentlyContinue).ImagePath
+    $data = [regex]::Match($image, '-D\s+"([^"]+)"').Groups[1].Value
+    $ver = Get-PostgresMajorFromPath $image
+    if (-not $ver) { $ver = ($svc.Name -replace '^postgresql-(x64-)?', '') -replace '[^0-9.].*$', '' }
+    $port = if ("$($svc.Status)" -eq 'Running') { Get-ServiceListenPort $svc.Name } else { $null }
+    $conf = if ($data) { Join-Path $data 'postgresql.conf' } else { '' }
+    if (-not $port -and $conf -and (Test-Path $conf)) {
+      $line = Get-Content $conf -ErrorAction SilentlyContinue | Where-Object { $_ -match '^\s*port\s*=\s*(\d+)' } | Select-Object -Last 1
+      if ($line -and $line -match '^\s*port\s*=\s*(\d+)') { $port = [int]$Matches[1] }
+    }
+    $major = 0; [void][int]::TryParse(($ver -split '\.')[0], [ref]$major)
+    $list += [pscustomobject]@{ name = $svc.Name; status = "$($svc.Status)"; major = $major; data = $data; port = $port }
+  }
+  return $list
+}
+
+# Puerto del PostgreSQL 16 o posterior ya instalado (el más nuevo); $null si no hay ninguno.
+# Con varios PostgreSQL >= 16 (p. ej. un 17 parado que trae el equipo), manda el que está en marcha, luego el del
+# puerto elegido y por último la versión más alta: un servicio parado nunca impone su puerto.
+function Get-InstalledPostgresPort {
+  $pg = Get-PostgresServices | Where-Object { $_.major -ge 16 -and $_.port } |
+    Sort-Object @{ Expression = { $_.status -eq 'Running' }; Descending = $true },
+                @{ Expression = { [int]$_.port -eq [int]$script:PgPort }; Descending = $true },
+                @{ Expression = { $_.major }; Descending = $true } |
+    Select-Object -First 1
+  if ($pg -and $pg.port) { return [int]$pg.port }
+  return $null
+}
+
+# Antes de configurar PostgreSQL: usa el puerto real del PostgreSQL 16 instalado (si lo hay) y lo guarda.
+function Sync-OrchPgPort {
+  $installed = Get-InstalledPostgresPort
+  $port = if ($installed) { $installed } else { $script:PgPort }
+  if ($port -ne 5432) { Write-Info "  PostgreSQL de Spec2Ship: puerto $port." }
+  Save-OrchPgPort $port
+}
 $script:PgReadyWaitSeconds = 30  # tras instalar, el servicio tarda unos segundos en aceptar conexiones
 
 function New-RandomPassword([int]$Length = 24) {
@@ -889,8 +1054,13 @@ function Read-NewPostgresPassword {
 # Carpeta bin de PostgreSQL: PATH o instalación estándar de EDB en Program Files (prefiere la versión en marcha).
 function Get-OrchPostgresBin {
   $cmd = Get-Command 'pg_isready' -ErrorAction SilentlyContinue
+  if (-not (Test-IsWindowsPlatform)) { if ($cmd) { return (Split-Path -Parent $cmd.Source) } else { return $null } }
+  # S2S-123: con un PostgreSQL antiguo en el PATH, las herramientas del 16 de Program Files tienen prioridad
+  $pg16 = Get-ChildItem 'C:\Program Files\PostgreSQL' -Directory -ErrorAction SilentlyContinue |
+    Where-Object { [int]($_.Name -replace '[^0-9].*$', '0') -ge 16 -and (Test-Path (Join-Path $_.FullName 'bin\pg_isready.exe')) } |
+    Sort-Object { [int]($_.Name -replace '[^0-9].*$', '0') } -Descending | Select-Object -First 1
+  if ($pg16) { return (Join-Path $pg16.FullName 'bin') }
   if ($cmd) { return (Split-Path -Parent $cmd.Source) }
-  if (-not (Test-IsWindowsPlatform)) { return $null }
   $dirs = @(Get-ChildItem 'C:\Program Files\PostgreSQL' -Directory -ErrorAction SilentlyContinue |
     Sort-Object { [int]($_.Name -replace '[^0-9].*$', '0') } -Descending)
   $running = @(Get-Service -Name 'postgresql*' -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'Running' } |
@@ -913,6 +1083,9 @@ function Get-PgTool([string]$Bin, [string]$Name) {
 
 function Get-PostgresService {
   if (-not (Test-IsWindowsPlatform)) { return $null }
+  # S2S-123: con varias versiones, el servicio que escucha en el puerto de Spec2Ship (nunca el PostgreSQL ajeno)
+  $mine = Get-PostgresServices | Where-Object { $_.port -eq $script:PgPort } | Sort-Object major -Descending | Select-Object -First 1
+  if ($mine) { return (Get-Service -Name $mine.name -ErrorAction SilentlyContinue) }
   $all = @(Get-Service -Name 'postgresql*' -ErrorAction SilentlyContinue | Sort-Object Name -Descending)
   if ($all.Count -eq 0) { return $null }
   $run = @($all | Where-Object { $_.Status -eq 'Running' })
@@ -942,7 +1115,7 @@ function Wait-PostgresReady([string]$Bin, [int]$Seconds = 30) {
   try {
     for ($i = 0; $i -lt $Seconds; $i++) {
       $global:LASTEXITCODE = 0
-      & $ready -h localhost -p 5432 -q 2>$null | Out-Null
+      & $ready -h localhost -p $script:PgPort -q 2>$null | Out-Null
       if ($LASTEXITCODE -eq 0) { return $true }
       Start-Sleep -Seconds 1
     }
@@ -964,7 +1137,7 @@ function Invoke-OrchPsql {
     if ($StdinSql) { $OutputEncoding = New-Object System.Text.UTF8Encoding $false; $env:PGCLIENTENCODING = 'UTF8' }
     if (-not $env:PGCONNECT_TIMEOUT) { $env:PGCONNECT_TIMEOUT = '5' }
     $global:LASTEXITCODE = 0
-    $psqlArgs = @('-w', '-h', 'localhost', '-p', '5432', '-U', $User, '-d', $Database, '-v', 'ON_ERROR_STOP=1', '-tA')
+    $psqlArgs = @('-w', '-h', 'localhost', '-p', [string]$script:PgPort, '-U', $User, '-d', $Database, '-v', 'ON_ERROR_STOP=1', '-tA')
     if ($StdinSql) { $raw = @($StdinSql | & $psql @psqlArgs -q -f - 2>&1) } else { $raw = @(& $psql @psqlArgs -c $Sql 2>&1) }
     $code = $LASTEXITCODE
     $err = ($raw | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] } | ForEach-Object { "$_" }) -join ' '
@@ -991,12 +1164,13 @@ function Get-DbReasonText([string]$Reason, [string]$User = 'postgres') {
   switch ($Reason) {
     'declined'  { return 'elegiste no usar PostgreSQL' }
     'no-bin'    { return 'no se encuentran las herramientas de PostgreSQL (psql, pg_isready)' }
-    'no-server' { return 'el servidor PostgreSQL no responde en localhost:5432 (¿servicio parado?)' }
+    'no-server' { return "el servidor PostgreSQL no responde en localhost:$($script:PgPort) (¿servicio parado?)" }
     'auth'      { return "PostgreSQL rechazó la contraseña del usuario «$User» o no hay ninguna guardada" }
     'role'      { return "PostgreSQL no tiene el usuario «$User»" }
     'no-db'     { return 'no se pudo crear la base spec2ship' }
     'skipped'   { return 'elegiste seguir con SQLite' }
     'not-installed' { return 'PostgreSQL no quedó instalado' }
+    'no-port'   { return 'no hay ningún puerto libre entre 5432 y 5440 para PostgreSQL 16' }
     default     { return 'PostgreSQL devolvió un error inesperado' }
   }
 }
@@ -1011,7 +1185,7 @@ function ConvertTo-PgPassField([string]$Value) {
 }
 
 # Guarda la contraseña en pgpass.conf (lo leen psql, pg_dump y el backend) y PGUSER como variable de usuario.
-# Sustituye solo las líneas de localhost:5432 de ese usuario; conserva las demás.
+# Sustituye solo las líneas de localhost con el puerto de Spec2Ship de ese usuario; conserva las demás.
 function Save-PostgresCredential([string]$User, [string]$Password) {
   $file = Get-PgPassFile
   New-Item -ItemType Directory -Force -Path (Split-Path -Parent $file) | Out-Null
@@ -1019,10 +1193,10 @@ function Save-PostgresCredential([string]$User, [string]$Password) {
   $p = ConvertTo-PgPassField $Password
   $keep = @()
   if (Test-Path $file) {
-    $pattern = '^(localhost|127\.0\.0\.1):5432:\*:' + [regex]::Escape($u) + ':'
+    $pattern = '^(localhost|127\.0\.0\.1):' + $script:PgPort + ':\*:' + [regex]::Escape($u) + ':'
     $keep = @(Get-Content $file -ErrorAction SilentlyContinue | Where-Object { $_ -and $_ -notmatch $pattern })
   }
-  $lines = $keep + @("localhost:5432:*:${u}:$p", "127.0.0.1:5432:*:${u}:$p")
+  $lines = $keep + @("localhost:$($script:PgPort):*:${u}:$p", "127.0.0.1:$($script:PgPort):*:${u}:$p")
   Write-Utf8NoBom -Path $file -Text (($lines -join "`n") + "`n")
   if (-not (Test-IsWindowsPlatform)) { try { & chmod 600 $file 2>$null } catch { } }
   $env:PGUSER = $User
@@ -1035,6 +1209,14 @@ function Save-PostgresCredential([string]$User, [string]$Password) {
   }
   if ($env:PGPASSWORD) { $env:PGPASSWORD = $Password }
   Write-Ok "Credenciales de PostgreSQL guardadas para «$User» en $file"
+  # S2S-124: una PGPASSWORD de sistema (todos los usuarios) no se toca, pero tendría prioridad sobre pgpass.conf:
+  # Spec2Ship la ignorará si PostgreSQL la rechaza
+  if ((Test-IsWindowsPlatform) -and -not [Environment]::GetEnvironmentVariable('PGPASSWORD', 'User')) {
+    $machinePwd = [Environment]::GetEnvironmentVariable('PGPASSWORD', 'Machine')
+    if ($machinePwd -and $machinePwd -ne $Password) {
+      Write-Warn "La variable de sistema PGPASSWORD tiene otra contraseña: Spec2Ship la ignorará y usará $file. Bórrala o actualízala si otro programa la usa."
+    }
+  }
 }
 
 # Restablece la contraseña de «postgres» con acceso local temporal (trust solo para 127.0.0.1 y ::1) y deja
@@ -1098,10 +1280,11 @@ function Initialize-OrchPostgres([string]$NewPassword) {
     Write-Host '  [WHATIF] Comprobaría la conexión, guardaría las credenciales y crearía la base spec2ship.' -ForegroundColor DarkGray
     return (New-DbResult 'postgresql')
   }
+  Sync-OrchPgPort
   $bin = Get-OrchPostgresBin
   if (-not $bin) { return (New-DbResult 'sqlite' 'no-bin') }
   Start-PostgresServiceIfStopped
-  Write-Info '  → Comprobando que PostgreSQL responde en localhost:5432…'
+  Write-Info "  → Comprobando que PostgreSQL responde en localhost:$($script:PgPort)…"
   if (-not (Wait-PostgresReady $bin $script:PgReadyWaitSeconds)) { return (New-DbResult 'sqlite' 'no-server') }
 
   $user = if ($NewPassword) { 'postgres' } elseif ($env:PGUSER) { $env:PGUSER } else { 'postgres' }
@@ -1195,7 +1378,7 @@ function Invoke-OrchDataMigration {
   }
   $sqlite = if ($env:ORCH_DB) { $env:ORCH_DB } else { Join-Path $script:Root 'projects\orchestrator.db' }
   if (-not (Test-Path $sqlite) -or -not (Test-Path (Get-OrchVenvPython))) { return }
-  $url = $script:OrchPgUrl
+  $url = Get-OrchPgUrl
   $st = Invoke-OrchMigrationCli @('status', '--sqlite', $sqlite, '--pg', $url)
   if (-not $st -or -not $st.ok) {
     Write-Warn 'No se pudo comprobar si hay datos que copiar de SQLite a PostgreSQL.'
@@ -1392,8 +1575,10 @@ function Create-CliLaunchers {
   foreach ($f in 'start.ps1', 'stop.ps1') {
     # Con BOM: la ruta puede llevar tildes (perfil "maría") y Windows PowerShell 5.1 lee como ANSI los .ps1 sin BOM
     [IO.File]::WriteAllText((Join-Path $script:Root $f), ("# Lanzador: el código vive en $script:App.`r`n" +
+      "`$orchRootBefore = `$env:ORCH_ROOT`r`n" +
       "if (-not `$env:ORCH_ROOT) { `$env:ORCH_ROOT = `$PSScriptRoot }`r`n" +
-      "& (Join-Path `$PSScriptRoot 'app\$f') @args"), (New-Object System.Text.UTF8Encoding $true))
+      "# S2S-132: la consola queda como estaba (este lanzador corre en ella)`r`n" +
+      "try { & (Join-Path `$PSScriptRoot 'app\$f') @args } finally { `$env:ORCH_ROOT = `$orchRootBefore }"), (New-Object System.Text.UTF8Encoding $true))
   }
   Set-Content -Encoding ASCII -Path (Join-Path $script:Root 'start.bat') -Value ("@echo off`r`n" +
     "if not defined ORCH_ROOT set `"ORCH_ROOT=%~dp0`"`r`n" +
@@ -1606,7 +1791,11 @@ function Install-Orch {
     }
     $reason = if ($info.outdated) { "versión $($info.version) desactualizada" } elseif ($info.installed) { 'instalación incompleta' } else { 'no instalado' }
     Show-ToolEducation -Tool $tool -Reason $reason
+    if ($tool -eq 'git' -and $info.outdated) {
+      Write-Host "  Git $($info.version) no puede descargar Spec2Ship: hace falta $($script:MinVersions.git) o superior (repositorio SHA-256)." -ForegroundColor Yellow
+    }
     if (Read-YesNoPrompt "¿Deseas instalar/actualizar $tool automáticamente ahora?" -DefaultYes $true) {
+      if ($info.outdated) { $script:UpgradeTools += $tool }
       $queue += $tool
     } else {
       $edu = Get-ToolEducation $tool
@@ -1625,7 +1814,12 @@ function Install-Orch {
   } else {
     $pgReason = if ($scan.postgresql.outdated) { "versión $($scan.postgresql.version) anterior a 16" } else { 'motor recomendado para grafo relacional cross-project' }
     Show-ToolEducation -Tool 'postgresql' -Reason $pgReason
-    if (Read-YesNoPrompt '¿Deseas instalar/actualizar PostgreSQL 16 ahora?' -DefaultYes $true) {
+    $pgPort = if ($WhatIf) { 5432 } else { Select-PostgresPort }
+    if (-not $pgPort) {
+      $state.selected_tools.postgresql = $false
+      $script:DbResult = New-DbResult 'sqlite' 'no-port'
+    } elseif (Read-YesNoPrompt '¿Deseas instalar/actualizar PostgreSQL 16 ahora?' -DefaultYes $true) {
+      $script:PgPort = $pgPort
       $state.selected_tools.postgresql = $true
       $script:PgNewPassword = Read-NewPostgresPassword
       $queue += 'postgresql'
@@ -1642,7 +1836,7 @@ function Install-Orch {
   # Re-validar requisitos obligatorios reales (fuera de -WhatIf)
   if (-not $WhatIf) {
     $scan = Scan-Requirements
-    if (-not $scan.git.ok)    { Fail 'Falta git. Instálalo desde https://git-scm.com y vuelve a ejecutar el instalador.' }
+    if (-not $scan.git.ok)    { Fail (Get-GitRequirementMessage $scan.git) }
     if (-not $scan.node.ok)   { Fail 'Hace falta Node.js 18 o superior y npm (https://nodejs.org).' }
     if (-not $scan.python.ok) { Fail 'Hace falta Python 3.11 o superior con módulo venv (https://www.python.org/downloads/).' }
     $state.installed_tools.git = $true
@@ -1771,10 +1965,11 @@ function Install-Orch {
 # guarda en pgpass.conf y crea la base. Los datos de SQLite los copia el arranque siguiente (start.ps1). Lanza una
 # excepción si algo falla: el proceso sale con código 1 y el panel lo muestra.
 function Invoke-ResetPostgresUnattended {
+  Sync-OrchPgPort
   $bin = Get-OrchPostgresBin
   if (-not $bin) { throw 'No se encuentra PostgreSQL en este equipo.' }
   Start-PostgresServiceIfStopped
-  if (-not (Wait-PostgresReady $bin $script:PgReadyWaitSeconds)) { throw 'PostgreSQL no responde en localhost:5432.' }
+  if (-not (Wait-PostgresReady $bin $script:PgReadyWaitSeconds)) { throw "PostgreSQL no responde en localhost:$($script:PgPort)." }
   $newPwd = New-RandomPassword
   if (-not (Reset-PostgresPassword $bin $newPwd)) { throw 'No se pudo restablecer la contraseña de «postgres».' }
   $script:DbResult = Initialize-OrchPostgres -NewPassword $newPwd
@@ -1811,6 +2006,7 @@ if ($MyInvocation.InvocationName -ne '.') {
         Write-Host "  ! No se pudo crear el registro $script:LogFile`: $($_.Exception.Message)" -ForegroundColor Yellow
       }
     }
+    $script:PgPort = Get-SavedPgPort  # S2S-123: el puerto guardado en una instalación anterior, o 5432
     if ($ConfigurePostgres) { Invoke-ConfigurePostgresOnly } else { Install-Orch }
     $global:LASTEXITCODE = 0
   } catch {

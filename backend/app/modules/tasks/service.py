@@ -245,13 +245,21 @@ def create_task(body: TaskIn):
             t = auto_assign(conn, t, actor=caller)  # S2S-108
         if not plan_text:
             warnings = _warn(conn, t, body.agent or caller, hours_warning(t.get("complexity"), t.get("estimated_hours")))
+        similar = (
+            find_similar_tasks(conn, q=f"{body.title} {body.description}", project_id=body.project_id, exclude_id=t["id"])
+            if not body.parent_id else []
+        )
     publish("task.created", t)
     if plan_text:
         # El plan pasa por set_plan: ficha, revisión según complejidad, artefacto y estado planning
-        return set_plan(t["id"], PlanIn(plan=plan_text, agent=body.agent or caller, estimated_hours=body.estimated_hours,
-                                        complexity=body.complexity, priority=body.priority,
-                                        required_role=body.required_role))
-    return {**t, "warnings": warnings} if warnings else t
+        res = set_plan(t["id"], PlanIn(plan=plan_text, agent=body.agent or caller, estimated_hours=body.estimated_hours,
+                                       complexity=body.complexity, priority=body.priority,
+                                       required_role=body.required_role))
+        return {**res, "similar": similar} if similar else res
+    out = {**t, "warnings": warnings} if warnings else dict(t)
+    if similar:
+        out["similar"] = similar
+    return out
 
 
 def list_sprints(project_id: Optional[str] = None):
@@ -366,15 +374,126 @@ def _warn(conn, t: dict, agent: str, text: str | None) -> list[str]:
     return [text]
 
 
+# S2S-098: tabla de transiciones válidas de estado para tareas principales
+_TRANSITIONS: dict[str, set[str]] = {
+    "pending": {"planning", "in_progress", "blocked"},
+    "planning": {"pending", "in_progress", "blocked"},
+    "in_progress": {"pending", "planning", "testing", "blocked", "done"},
+    "testing": {"in_progress", "planning", "blocked", "done"},
+    "blocked": {"pending", "planning", "in_progress", "testing"},
+    "done": {"pending", "planning", "in_progress", "testing"},
+}
+_SIMILAR_STOP = {"de", "la", "el", "los", "las", "en", "con", "por", "para", "del", "al", "un", "una", "y", "o", "a",
+                 "the", "of", "in", "to", "for", "and", "or", "with", "on", "from", "by", "an", "is"}
+
+
+def _sim_tokens(text: str) -> set[str]:
+    import unicodedata
+    norm = unicodedata.normalize("NFKD", (text or "").lower())
+    norm = "".join(ch for ch in norm if not unicodedata.combining(ch))
+    return {w for w in re.findall(r"[a-z0-9]{2,}", norm) if w not in _SIMILAR_STOP}
+
+
+def find_similar_tasks(
+    conn,
+    *,
+    q: str,
+    project_id: Optional[str] = None,
+    exclude_id: Optional[int] = None,
+    limit: int = 5,
+    recent_days: int = 30,
+) -> list[dict[str, Any]]:
+    """S2S-098 · CA-03: detecta tareas abiertas o cerradas recientemente parecidas (título, descripción y alcance)."""
+    from datetime import datetime, timedelta, timezone
+    q_clean = (q or "").strip()
+    q_toks = _sim_tokens(q_clean)
+    if not q_toks:
+        return []
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=recent_days)).isoformat()
+    where = ["parent_id IS NULL", "deleted_at IS NULL", "(status != 'done' OR COALESCE(completed_at, updated_at) >= ?)"]
+    args: list[Any] = [cutoff]
+    if project_id:
+        where.append("project_id=?")
+        args.append(project_id)
+    if exclude_id is not None:
+        where.append("id!=?")
+        args.append(exclude_id)
+    cand_rows = rows(conn.execute(
+        f"SELECT id, project_id, code, title, description, status, technical_scope FROM tasks "
+        f"WHERE {' AND '.join(where)} ORDER BY updated_at DESC LIMIT 300",
+        args,
+    ))
+    scored: list[dict[str, Any]] = []
+    q_low = q_clean.lower()
+    for r in cand_rows:
+        scope_txt = " ".join(
+            f"{s.get('path', '')} {s.get('responsibility', '')}"
+            for s in (r.get("technical_scope") or []) if isinstance(s, dict)
+        )
+        title_toks = _sim_tokens(r.get("title") or "")
+        all_toks = title_toks | _sim_tokens(f"{r.get('description') or ''} {scope_txt}")
+        if not all_toks:
+            continue
+        inter_title = len(q_toks & title_toks)
+        inter_all = len(q_toks & all_toks)
+        if not inter_all:
+            continue
+        cov_q = inter_all / len(q_toks)
+        cov_title = (inter_title / len(title_toks)) if title_toks else 0.0
+        jacc = inter_title / len(q_toks | title_toks) if title_toks else 0.0
+        sub_bonus = 0.25 if len(q_low) >= 5 and q_low in (r.get("title") or "").lower() else 0.0
+        score = min(1.0, round(0.45 * cov_q + 0.35 * cov_title + 0.20 * jacc + sub_bonus, 3))
+        if score >= 0.4 or (inter_title >= 2 and cov_title >= 0.45):
+            scored.append({
+                "id": r["id"],
+                "project_id": r["project_id"],
+                "code": r["code"] or f"#{r['id']}",
+                "title": r["title"],
+                "status": r["status"],
+                "score": score,
+            })
+    scored.sort(key=lambda x: (-x["score"], x["id"]))
+    return scored[:max(1, min(int(limit or 5), 15))]
+
+
+def similar_tasks(q: str = "", project_id: Optional[str] = None, limit: int = 5):
+    """Endpoint GET /api/tasks/similar?q= (S2S-098 · CA-03)."""
+    if not (q or "").strip():
+        return {"items": []}
+    with session() as conn:
+        return {"items": find_similar_tasks(conn, q=q, project_id=project_id, limit=limit)}
+
+
 def _patch(conn, task_id: int, changes: dict, note: Optional[str] = None, agent: str = "", commits: Optional[list[str]] = None,
            force_reason: Optional[str] = None) -> dict:
     before = get_task_or_404(conn, task_id)
     raw_files = list(changes["files"]) if "files" in changes and isinstance(changes["files"], list) else None
     if not changes and not commits and not note:
         return before
+    new_status = changes.get("status")
+    forced_transition = False
+    if new_status and before["status"] != new_status and not before["parent_id"]:
+        # S2S-098 · CA-01: no avanzar a in_progress/testing/done si el plan espera aprobación o tiene cambios pedidos
+        if new_status in ("in_progress", "testing", "done"):
+            rstate = changes.get("review_state") if "review_state" in changes else (before.get("review_state") or "")
+            if rstate == "pending_review":
+                raise HTTPException(409, "El plan espera aprobación del usuario antes de avanzar.")
+            if rstate == "changes_requested":
+                raise HTTPException(409, "El plan tiene cambios pedidos: actualiza el plan y espera aprobación.")
+        # S2S-098 · CA-02: validar transición permitida salvo force_reason explícito
+        allowed = _TRANSITIONS.get(before["status"], set())
+        if new_status not in allowed:
+            if not (force_reason or "").strip():
+                valid_list = ", ".join(sorted(allowed))
+                raise HTTPException(
+                    409,
+                    f"Transición no permitida: {before['status']} → {new_status}. "
+                    f"Transiciones válidas desde {before['status']}: {valid_list}. Indica force_reason para forzarla.",
+                )
+            forced_transition = True
     # S2S-097: no se cierra una tarea con dependencias abiertas salvo que se indique el motivo
     forced_over: list[dict] = []
-    if changes.get("status") == "done" and before["status"] != "done":
+    if new_status == "done" and before["status"] != "done":
         forced_over = _open_blockers(conn, task_id)
         if forced_over and not (force_reason or "").strip():
             raise HTTPException(409, f"No se puede cerrar: depende de tareas abiertas ({_refs(forced_over)}). "
@@ -441,6 +560,11 @@ def _patch(conn, task_id: int, changes: dict, note: Optional[str] = None, agent:
             extra_data["commits"] = commits
         add_log(conn, project_id=after["project_id"], task_id=task_id, kind="note", agent=agent,
                 message=note or "Archivos y commits vinculados", data=extra_data)
+    if forced_transition and "status" in changes:
+        add_log(conn, project_id=after["project_id"], task_id=task_id, kind="decision", level="warn",
+                agent=agent or after["agent"],
+                message=f"Transición forzada ({before['status']} → {after['status']}). Motivo: {(force_reason or '').strip()}",
+                data={"from": before["status"], "to": after["status"], "forced": True, "reason": (force_reason or "").strip()})
     if forced_over and after["status"] == "done":
         add_log(conn, project_id=after["project_id"], task_id=task_id, kind="decision", level="warn",
                 agent=agent or after["agent"],
@@ -448,6 +572,12 @@ def _patch(conn, task_id: int, changes: dict, note: Optional[str] = None, agent:
                 data={"open_deps": [d["id"] for d in forced_over], "reason": (force_reason or "").strip()})
     if before["status"] == "done" and after["status"] != "done":
         _warn_closed_dependents(conn, after, agent)
+    if after["status"] == "done" and before["status"] != "done":
+        try:
+            from app.modules.memory_graph.task_memory import record_task_lessons
+            record_task_lessons(conn, after["parent_id"] or after["id"])
+        except Exception:
+            pass
     if after["parent_id"] and "status" in changes:
         _rollup_parent(conn, after["parent_id"])
     return after
@@ -486,13 +616,14 @@ class BulkTaskPatch(BaseModel):
     agent: Optional[str] = None
     sprint: Optional[str] = None
     note: Optional[str] = None
+    force_reason: Optional[str] = None
 
 
 def bulk_update_tasks(body: BulkTaskPatch):
     """Mueve de fase o reasigna varias tareas a la vez desde la selección múltiple del tablero."""
     if not body.ids:
         raise HTTPException(400, "Selecciona al menos una tarea")
-    changes = body.model_dump(exclude_none=True, exclude={"ids", "note"})
+    changes = body.model_dump(exclude_none=True, exclude={"ids", "note", "force_reason"})
     if not changes:
         raise HTTPException(400, "Indica qué cambio aplicar")
     updated, skipped = [], []
@@ -501,11 +632,21 @@ def bulk_update_tasks(body: BulkTaskPatch):
             cur = conn.execute("SELECT id, code, status FROM tasks WHERE id=? AND deleted_at IS NULL", (tid,)).fetchone()
             if not cur:
                 continue
-            if changes.get("status") == "done" and cur["status"] != "done" and _open_blockers(conn, tid):
-                skipped.append({"id": tid, "code": cur["code"], "open_deps": _open_blockers(conn, tid)})
-                continue
-            t = _patch(conn, tid, dict(changes), note=body.note or "Cambio en lote desde el tablero")
-            updated.append(t["id"])
+            try:
+                t = _patch(conn, tid, dict(changes), note=body.note or "Cambio en lote desde el tablero",
+                           force_reason=body.force_reason)
+                updated.append(t["id"])
+            except HTTPException as exc:
+                if exc.status_code != 409:
+                    raise
+                skipped.append({
+                    "id": tid,
+                    "code": cur["code"],
+                    "reason": str(exc.detail),
+                    "open_deps": _open_blockers(conn, tid) if changes.get("status") == "done" else [],
+                })
+    if not updated and skipped:
+        raise HTTPException(409, skipped[0]["reason"])
     if updated:
         publish("task.updated", {"bulk": True, "ids": updated, **changes})
     return {"updated": len(updated), "ids": updated, "skipped": skipped}
@@ -952,8 +1093,160 @@ def upsert_qa_report(task_id: int, body: QaReportIn):
             data={"verdict": body.verdict, "intervention_type": body.intervention_type},
         )
         _qa_artifact(conn, root, body.agent or root["agent"] or "")
+        _advance_on_evidence(
+            conn,
+            root["id"],
+            event="qa_report",
+            verdict=body.verdict,
+            findings_pending=[x.model_dump() if hasattr(x, "model_dump") else x for x in body.findings_pending],
+            agent=body.agent or root["agent"] or "",
+        )
+        try:
+            from app.modules.memory_graph.task_memory import record_task_lessons
+            record_task_lessons(conn, root["id"], repo_path=(proj or {}).get("path", ""))
+        except Exception:
+            pass
+    publish("qa.reported", {"id": root["id"], "task_id": root["id"], "project_id": root["project_id"],
+                            "title": root["title"], "code": root.get("code"), "verdict": body.verdict})
     publish("task.updated", {"id": root["id"], "project_id": root["project_id"], "qa_verdict": body.verdict})
     return qa
+
+
+VALID_PHASE_POLICIES = ("manual", "propose", "auto")
+
+
+def _phase_policy(conn, project_id: str) -> str:
+    """S2S-100 · CA-04: política de avance por evidencia del proyecto (manual / propose / auto; defecto: propose)."""
+    rec = conn.execute("SELECT methodology_config FROM projects WHERE id=?", (project_id,)).fetchone()
+    if not rec:
+        return "propose"
+    raw = rec["methodology_config"] if hasattr(rec, "keys") else rec[0]
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            raw = {}
+    pol = (raw or {}).get("phase_policy", "propose") if isinstance(raw, dict) else "propose"
+    return pol if pol in VALID_PHASE_POLICIES else "propose"
+
+
+def _all_latest_tests_passed(conn, task_id: int) -> bool:
+    """True si existe al menos una ejecución de tests para la tarea (o sus subtareas) y la última de cada suite pasó."""
+    runs = rows(conn.execute(
+        "SELECT suite, status, failed FROM test_runs "
+        "WHERE task_id=? OR task_id IN (SELECT id FROM tasks WHERE parent_id=?) "
+        "ORDER BY id DESC",
+        (task_id, task_id),
+    ))
+    if not runs:
+        return False
+    seen_suites: set[str] = set()
+    for r in runs:
+        suite = (r.get("suite") or "").strip().lower()
+        if suite in seen_suites:
+            continue
+        seen_suites.add(suite)
+        if r.get("status") != "passed" or int(r.get("failed") or 0) > 0:
+            return False
+    return True
+
+
+def _advance_on_evidence(
+    conn,
+    task_id: int,
+    *,
+    event: str,
+    verdict: str = "",
+    findings_pending: list[Any] | None = None,
+    agent: str = "",
+) -> dict[str, Any] | None:
+    """S2S-100: avanza o reabre fases según pruebas en verde y veredicto QA respetando `phase_policy` del proyecto."""
+    from app.modules.agents.service import create_message
+    from app.modules.system import notifications as _notif
+
+    t = get_task_or_404(conn, task_id)
+    policy = _phase_policy(conn, t["project_id"])
+    if policy == "manual":  # CA-04: en manual nunca cambia de estado automáticamente
+        return None
+    ref = t.get("code") or f"#{t['id']}"
+
+    if event == "test_run":  # CA-01: in_progress + todas las pruebas en verde → testing
+        if t["status"] == "in_progress" and _all_latest_tests_passed(conn, t["id"]):
+            return _patch(
+                conn,
+                t["id"],
+                {"status": "testing"},
+                note="Todas las pruebas registradas están en verde (avance automático por evidencia)",
+                agent=agent or t["agent"],
+            )
+        return None
+
+    if event == "qa_report":
+        v = (verdict or "").strip().upper()
+        if v == "APROBADO":
+            if policy == "auto" and t["status"] in ("in_progress", "testing"):
+                return _patch(
+                    conn,
+                    t["id"],
+                    {"status": "done"},
+                    note="Cerrada automáticamente por veredicto QA APROBADO (política auto)",
+                    agent=agent or t["agent"],
+                )
+            # CA-02: política propose → notificación con botón «Cerrar» (no cierra sola)
+            _notif.create(
+                f"QA aprobado · ¿Cerrar {ref}?",
+                f"{t['title']} — todas las comprobaciones aprobadas. Pulsa «Cerrar» para completarla.",
+                kind="qa_approve_close",
+                agent=agent or t["agent"],
+                project_id=t["project_id"],
+                task_id=t["id"],
+                link=f"tasks:{t['id']}",
+                level="success",
+                conn=conn,
+            )
+            return None
+
+        if v == "BLOQUEADO":  # CA-03: vuelve a in_progress y avisa al agente con hallazgos pendientes
+            moved = t
+            if t["status"] != "in_progress":
+                moved = _patch(
+                    conn,
+                    t["id"],
+                    {"status": "in_progress"},
+                    note="Devuelta a implementación por veredicto QA BLOQUEADO",
+                    agent=agent or t["agent"],
+                )
+            findings = findings_pending or []
+            lines = []
+            for item in findings[:8]:
+                if isinstance(item, dict):
+                    lines.append(f"- {item.get('title') or item.get('description') or item.get('detail') or str(item)}")
+                elif str(item).strip():
+                    lines.append(f"- {str(item).strip()}")
+            summary_txt = "\n".join(lines) if lines else "- Revisa el reporte QA para ver los hallazgos pendientes."
+            target_agent = t.get("agent") or "*"
+            create_message(
+                conn,
+                body=f"QA BLOQUEADO en {ref} · {t['title']}. La tarea vuelve a implementación. Hallazgos pendientes:\n{summary_txt}",
+                sender=agent or "QA",
+                recipient=target_agent,
+                task_id=t["id"],
+                project_id=t["project_id"],
+                kind="changes",
+            )
+            _notif.create(
+                f"QA bloqueado en {ref}",
+                f"{t['title']} vuelve a implementación ({len(findings)} hallazgo(s) pendiente(s)).",
+                kind="test",
+                agent=agent or t["agent"],
+                project_id=t["project_id"],
+                task_id=t["id"],
+                link=f"tasks:{t['id']}",
+                level="warn",
+                conn=conn,
+            )
+            return moved
+    return None
 
 
 def needs_review(t: dict) -> bool:
@@ -1123,8 +1416,7 @@ def create_test_run(task_id: int, body: TestRunIn):
                 level="success" if body.status == "passed" else ("warn" if body.status == "skipped" else "error"),
                 message=f"Tests {body.suite or ''} {body.status}: {body.passed}✓ {body.failed}✗ {body.skipped}⊘".strip(),
                 data=log_data)
-        if t["status"] in ("in_progress", "pending", "planning"):
-            _patch(conn, task_id, {"status": "testing"}, agent=body.agent)
+        _advance_on_evidence(conn, root["id"], event="test_run", agent=body.agent)
         root = get_task_or_404(conn, t["parent_id"]) if t["parent_id"] else get_task_or_404(conn, task_id)
         _qa_artifact(conn, root, body.agent)
     publish("test.created", run)

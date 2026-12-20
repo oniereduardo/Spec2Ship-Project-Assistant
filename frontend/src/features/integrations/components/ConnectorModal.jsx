@@ -5,6 +5,8 @@ import { useT } from "@/core/i18n";
 import { useConfirm } from "@/shared/components/Confirm";
 import { Btn, Field, Modal, inputStyle } from "@/shared/components/Form";
 import InfoNote from "@/shared/components/InfoNote";
+import EgressFields, { TokenHint } from "./EgressFields";
+import { apiFieldErrors, routeForm, routePayload, validateRoute } from "../utils/egress";
 
 const HELP = {
   gitlab: [
@@ -71,6 +73,11 @@ export default function ConnectorModal({
   const [err, setErr] = useState({});
   const [busy, setBusy] = useState("");
   const [testState, setTestState] = useState(item.last_test ?? null);
+  // S2S-126: ruta de salida (solo GitLab/GitHub)
+  const isGit = kind === "gitlab" || kind === "github";
+  const [route, setRoute] = useState(() => routeForm(item.egress));
+  const [proxyPassword, setProxyPassword] = useState("");
+  const [routeTest, setRouteTest] = useState(null);
 
   const storeLabel =
     item.store === "keyring"
@@ -105,6 +112,11 @@ export default function ConnectorModal({
       }
       if (hasField("token") && !item.configured && !token.trim())
         e.token = L("Introduce una clave de acceso", "Enter an access token");
+      if (isGit)
+        Object.assign(
+          e,
+          validateRoute(route, { password: proxyPassword, hasPassword: !!item.egress?.proxy?.has_password }, L),
+        );
     } else {
       if (!accountId.trim() || !/^\d+$/.test(accountId.trim()))
         e.account_id = L(
@@ -130,6 +142,10 @@ export default function ConnectorModal({
       if (hasField("team_id")) p.team_id = teamId.trim();
       if (token.trim()) p.token = token.trim();
       if (named) p.name = name.trim();
+      if (isGit) {
+        p.egress = routePayload(route);
+        if (proxyPassword) p.proxy_password = proxyPassword;
+      }
       return p;
     }
     const p = { account_id: Number(accountId.trim()) };
@@ -150,7 +166,31 @@ export default function ConnectorModal({
       setItem(created);
       return created;
     }
-    return api.put(`/api/integrations/${item.id}`, buildPayload());
+    const saved = await api.put(`/api/integrations/${item.id}`, buildPayload());
+    setItem(saved);
+    return saved;
+  };
+
+  // Un 422 por campo de la ruta se muestra en su campo; el resto, como error del formulario.
+  const showError = (e2) => {
+    const fields = apiFieldErrors(e2.detail);
+    setErr(Object.keys(fields).length ? fields : { form: e2.message });
+  };
+
+  const testRoute = async () => {
+    if (!validate()) return;
+    setBusy("route");
+    setRouteTest(null);
+    try {
+      const saved = await persist();
+      setProxyPassword("");
+      setRouteTest(await api.post(`/api/integrations/${saved.id}/egress/test`, {}));
+      onSaved?.(saved);
+    } catch (e2) {
+      showError(e2);
+    } finally {
+      setBusy("");
+    }
   };
 
   const save = async (e) => {
@@ -171,7 +211,7 @@ export default function ConnectorModal({
       onSaved?.(saved);
       onClose();
     } catch (e2) {
-      setErr({ form: e2.message });
+      showError(e2);
     } finally {
       setBusy("");
     }
@@ -193,7 +233,8 @@ export default function ConnectorModal({
           tested.last_test.detail,
         );
     } catch (e2) {
-      setTestState({ ok: false, detail: e2.message });
+      if (Object.keys(apiFieldErrors(e2.detail)).length) showError(e2);
+      else setTestState({ ok: false, detail: e2.message });
     } finally {
       setBusy("");
     }
@@ -422,6 +463,28 @@ export default function ConnectorModal({
                 style={inputStyle}
               />
             </Field>
+            {isGit && (
+              <EgressFields
+                value={route}
+                onChange={(r) => {
+                  setRoute(r);
+                  setRouteTest(null); // el resultado era de la ruta anterior
+                }}
+                errors={err}
+                password={proxyPassword}
+                onPassword={setProxyPassword}
+                hasPassword={!!item.egress?.proxy?.has_password}
+                onTest={testRoute}
+                testing={busy === "route"}
+                testResult={routeTest}
+                connId={item.id}
+                trusted={item.tls_trusted}
+                onTrustChanged={(trusted) => {
+                  setItem((it) => ({ ...it, tls_trusted: trusted }));
+                  testRoute(); // la siguiente prueba ya usa (o deja de usar) el certificado
+                }}
+              />
+            )}
           </>
         ) : (
           <>
@@ -509,6 +572,7 @@ export default function ConnectorModal({
         >
           {testState.ok ? "✓ " : "✕ "}
           {testState.detail}
+          {testState.token && <TokenHint token={testState.token} />}
         </div>
       )}
 

@@ -55,7 +55,9 @@ def test_uninstall_ps1_removes_and_verifies_the_folder() -> None:
     assert text.index("$env:ORCH_UNINSTALL_ROOT_BY_CALLER = '1'") < run
     after = text[run:]
     assert "Remove-Item -LiteralPath $root -Recurse -Force" in after
-    assert "Stop-Process -Id $_.ProcessId -Force" in after and "$_.ProcessId -ne $PID" in after
+    # Cierra lo de Spec2Ship que aún use la carpeta (S2S-114), nunca el propio desinstalador ni quien lo lanzó
+    assert "Stop-OurUsers $root (Get-FolderUsers $root" in after
+    assert "for ($id = $PID; $id -and -not $Self.ContainsKey($id); $id = $procs[$id])" in text
     assert "exit 1" in after  # si queda algo, falla y dice qué
     assert "Puedes cerrar esta ventana" not in text
 

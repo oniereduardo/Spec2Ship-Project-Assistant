@@ -7,13 +7,17 @@ STANDARD, core-rules/06). La reserva se libera sola cuando la tarea sale de impl
 """
 from __future__ import annotations
 
+import asyncio
 import fnmatch
+import posixpath
 import re
 import subprocess
 import time
+from collections import deque
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
+from fastapi import HTTPException
 from pydantic import BaseModel, Field
 
 from app.core.events import publish
@@ -22,6 +26,9 @@ from app.modules.projects.service import get_project_or_404
 from .repository import row, rows, session
 
 ACTIVE = ("in_progress", "testing")
+DEFAULT_LOCK_TTL_S = 150.0
+MIN_LOCK_TTL_S = 120.0
+MAX_LOCK_TTL_S = 180.0
 _TOKEN = re.compile(r"`([A-Za-z0-9_.\-/*]+)`")
 _SECTION2 = re.compile(r"##\s*2\.\s*Alcance[^\n]*\n(.*?)(?=\n##\s*\d+\.|\Z)", re.S | re.I)
 
@@ -208,3 +215,431 @@ def claim_warnings(conn, t: dict, agent: str) -> list[str]:
     root = p.get("path", "")
     mine = task_paths(conn, t, root, with_commits=False)
     return describe(conflicts(mine, locks(conn, t["project_id"], root, exclude_agent=agent, exclude_task=t["id"])))
+
+
+# ───────────────────────── #1177 Fase 2: Cola FIFO + TTL anti-deadlock ─────────────────────────
+
+def safe_posix_path(path: str, root: str = "") -> str:
+    """Normaliza una ruta a POSIX relativo y rechaza cualquier intento de escape (`..` o absoluta externa)."""
+    raw = (path or "").strip().strip("`")
+    if not raw or "\x00" in raw:
+        raise ValueError("Ruta vacía o inválida")
+    p = raw.replace("\\", "/")
+    if root:
+        r = root.replace("\\", "/").rstrip("/") + "/"
+        if p.startswith(r):
+            p = p[len(r):]
+    if p.startswith(("/", "~")) or re.match(r"^[A-Za-z]:/", p):
+        raise ValueError(f"Ruta absoluta o fuera del proyecto no permitida: {path}")
+    # Verificar segmentos '..' antes y después de normpath para bloquear escapes
+    parts = [seg for seg in p.split("/") if seg not in ("", ".")]
+    if any(seg == ".." for seg in parts):
+        raise ValueError(f"Escape de directorio ('..') no permitido: {path}")
+    norm = posixpath.normpath("/".join(parts))
+    if not norm or norm in (".", "..") or norm.startswith("../") or norm.startswith("/"):
+        raise ValueError(f"Ruta fuera del proyecto no permitida: {path}")
+    return norm
+
+
+def _emit_reservation(payload: dict[str, Any]) -> None:
+    try:
+        from app.modules.agents.runner import emit_runner_event
+        emit_runner_event("reservation", payload, run_id=payload.get("run_id"))
+    except Exception:  # noqa: BLE001
+        publish("runner.reservation", payload)
+
+
+def _notify_inbox(project_id: str, agent: str, body: str, task_id: int | None = None) -> None:
+    if not agent or agent in ("Usuario", "*"):
+        return
+    try:
+        from app.modules.agents.service import create_message
+        with session() as conn:
+            msg = create_message(
+                conn,
+                body=body,
+                sender="Spec2Ship",
+                recipient=agent,
+                task_id=task_id,
+                project_id=project_id,
+                kind="comment",
+            )
+        publish("message.created", msg)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+class _DynamicLockManager:
+    """Gestor atómico en memoria de reservas por ruta con cola FIFO y TTL renovable (#1177 CA-02)."""
+
+    def __init__(self) -> None:
+        self._locks: dict[tuple[str, str], dict[str, Any]] = {}
+        self._queues: dict[tuple[str, str], deque[dict[str, Any]]] = {}
+        self._async_locks: dict[int, asyncio.Lock] = {}
+
+    def _get_lock(self) -> asyncio.Lock:
+        loop_id = id(asyncio.get_running_loop())
+        lk = self._async_locks.get(loop_id)
+        if lk is None:
+            lk = asyncio.Lock()
+            self._async_locks[loop_id] = lk
+        return lk
+
+    def reset(self) -> None:
+        self._locks.clear()
+        self._queues.clear()
+
+    def _promote_locked(self, key: tuple[str, str], *, reason: str, prev_agent: str) -> dict[str, Any] | None:
+        project_id, norm_path = key
+        q = self._queues.get(key)
+        if not q:
+            self._queues.pop(key, None)
+            return None
+        nxt = q.popleft()
+        if not q:
+            self._queues.pop(key, None)
+        now_m = time.monotonic()
+        ttl = float(nxt.get("ttl_s") or DEFAULT_LOCK_TTL_S)
+        entry = {
+            "project_id": project_id,
+            "path": norm_path,
+            "agent": nxt["agent"],
+            "task_id": nxt.get("task_id"),
+            "run_id": nxt.get("run_id"),
+            "acquired_at": now_m,
+            "expires_at": now_m + ttl,
+            "ttl_s": ttl,
+        }
+        self._locks[key] = entry
+        note = (
+            f"Ruta `{norm_path}` liberada por {prev_agent} ({reason}): ahora tienes la reserva activa "
+            f"(TTL {int(ttl)} s)."
+        )
+        _notify_inbox(project_id, entry["agent"], note, task_id=entry.get("task_id"))
+        _emit_reservation({
+            "action": "promoted",
+            "reason": reason,
+            "project_id": project_id,
+            "path": norm_path,
+            "agent": entry["agent"],
+            "previous_agent": prev_agent,
+            "task_id": entry.get("task_id"),
+            "run_id": entry.get("run_id"),
+            "ttl_s": ttl,
+            "queue_length": len(self._queues.get(key) or ()),
+        })
+        return entry
+
+    def _sweep_locked(self, now_m: float | None = None) -> list[dict[str, Any]]:
+        now_m = time.monotonic() if now_m is None else now_m
+        expired: list[dict[str, Any]] = []
+        for key in list(self._locks.keys()):
+            entry = self._locks.get(key)
+            if not entry or entry["expires_at"] > now_m:
+                continue
+            self._locks.pop(key, None)
+            project_id, norm_path = key
+            prev_agent = entry["agent"]
+            _emit_reservation({
+                "action": "expired",
+                "project_id": project_id,
+                "path": norm_path,
+                "agent": prev_agent,
+                "task_id": entry.get("task_id"),
+                "run_id": entry.get("run_id"),
+            })
+            promoted = self._promote_locked(key, reason="TTL expirado", prev_agent=prev_agent)
+            expired.append({
+                "project_id": project_id,
+                "path": norm_path,
+                "expired_agent": prev_agent,
+                "promoted_agent": promoted["agent"] if promoted else None,
+            })
+        return expired
+
+    async def acquire(
+        self,
+        *,
+        project_id: str,
+        path: str,
+        agent: str,
+        task_id: int | None = None,
+        run_id: str | None = None,
+        ttl_s: float = DEFAULT_LOCK_TTL_S,
+        enforce_ttl_bounds: bool = True,
+        root: str = "",
+    ) -> dict[str, Any]:
+        norm = safe_posix_path(path, root)
+        ag = (agent or "").strip()
+        if not ag:
+            raise ValueError("Debes indicar el agente solicitante")
+        eff_ttl = float(ttl_s)
+        if enforce_ttl_bounds:
+            eff_ttl = max(MIN_LOCK_TTL_S, min(eff_ttl, MAX_LOCK_TTL_S))
+        else:
+            eff_ttl = max(0.05, min(eff_ttl, MAX_LOCK_TTL_S))
+        key = (project_id, norm)
+
+        async with self._get_lock():
+            self._sweep_locked()
+            cur = self._locks.get(key)
+            now_m = time.monotonic()
+            if cur is None:
+                entry = {
+                    "project_id": project_id,
+                    "path": norm,
+                    "agent": ag,
+                    "task_id": task_id,
+                    "run_id": run_id,
+                    "acquired_at": now_m,
+                    "expires_at": now_m + eff_ttl,
+                    "ttl_s": eff_ttl,
+                }
+                self._locks[key] = entry
+                _emit_reservation({
+                    "action": "acquired",
+                    "project_id": project_id,
+                    "path": norm,
+                    "agent": ag,
+                    "task_id": task_id,
+                    "run_id": run_id,
+                    "ttl_s": eff_ttl,
+                })
+                return {
+                    "status": "acquired",
+                    "path": norm,
+                    "agent": ag,
+                    "ttl_s": eff_ttl,
+                    "remaining_s": round(eff_ttl, 2),
+                    "position": 0,
+                }
+            if cur["agent"] == ag:
+                cur["expires_at"] = now_m + eff_ttl
+                cur["ttl_s"] = eff_ttl
+                if task_id is not None:
+                    cur["task_id"] = task_id
+                _emit_reservation({
+                    "action": "renewed",
+                    "project_id": project_id,
+                    "path": norm,
+                    "agent": ag,
+                    "task_id": cur.get("task_id"),
+                    "run_id": cur.get("run_id"),
+                    "ttl_s": eff_ttl,
+                })
+                return {
+                    "status": "renewed",
+                    "path": norm,
+                    "agent": ag,
+                    "ttl_s": eff_ttl,
+                    "remaining_s": round(eff_ttl, 2),
+                    "position": 0,
+                }
+
+            q = self._queues.setdefault(key, deque())
+            pos = next((idx + 1 for idx, item in enumerate(q) if item["agent"] == ag), None)
+            if pos is None:
+                q.append({
+                    "agent": ag,
+                    "task_id": task_id,
+                    "run_id": run_id,
+                    "ttl_s": eff_ttl,
+                    "queued_at": now_m,
+                })
+                pos = len(q)
+            _emit_reservation({
+                "action": "queued",
+                "project_id": project_id,
+                "path": norm,
+                "agent": ag,
+                "holder": cur["agent"],
+                "position": pos,
+                "queue_length": len(q),
+                "task_id": task_id,
+                "run_id": run_id,
+            })
+            return {
+                "status": "queued",
+                "path": norm,
+                "agent": ag,
+                "holder": cur["agent"],
+                "position": pos,
+                "queue_length": len(q),
+                "holder_remaining_s": round(max(0.0, cur["expires_at"] - now_m), 2),
+            }
+
+    async def renew(
+        self,
+        *,
+        project_id: str,
+        path: str,
+        agent: str,
+        ttl_s: float = DEFAULT_LOCK_TTL_S,
+        enforce_ttl_bounds: bool = True,
+        root: str = "",
+    ) -> dict[str, Any]:
+        norm = safe_posix_path(path, root)
+        eff_ttl = max(MIN_LOCK_TTL_S, min(float(ttl_s), MAX_LOCK_TTL_S)) if enforce_ttl_bounds else max(0.05, float(ttl_s))
+        key = (project_id, norm)
+        async with self._get_lock():
+            self._sweep_locked()
+            cur = self._locks.get(key)
+            if not cur or cur["agent"] != agent:
+                raise HTTPException(409, f"El agente «{agent}» no posee la reserva activa de `{norm}`")
+            now_m = time.monotonic()
+            cur["expires_at"] = now_m + eff_ttl
+            cur["ttl_s"] = eff_ttl
+            _emit_reservation({
+                "action": "renewed",
+                "project_id": project_id,
+                "path": norm,
+                "agent": agent,
+                "ttl_s": eff_ttl,
+            })
+            return {"status": "renewed", "path": norm, "agent": agent, "ttl_s": eff_ttl}
+
+    async def release(
+        self,
+        *,
+        project_id: str,
+        path: str,
+        agent: str,
+        root: str = "",
+    ) -> dict[str, Any]:
+        norm = safe_posix_path(path, root)
+        key = (project_id, norm)
+        async with self._get_lock():
+            self._sweep_locked()
+            cur = self._locks.get(key)
+            if cur and cur["agent"] == agent:
+                self._locks.pop(key, None)
+                _emit_reservation({
+                    "action": "released",
+                    "project_id": project_id,
+                    "path": norm,
+                    "agent": agent,
+                    "task_id": cur.get("task_id"),
+                })
+                promoted = self._promote_locked(key, reason="liberación explícita", prev_agent=agent)
+                return {
+                    "status": "released",
+                    "path": norm,
+                    "agent": agent,
+                    "promoted_agent": promoted["agent"] if promoted else None,
+                }
+            # Si el agente estaba en cola, retirarlo de la cola FIFO
+            q = self._queues.get(key)
+            if q:
+                before = len(q)
+                kept = deque(item for item in q if item["agent"] != agent)
+                if len(kept) != before:
+                    if kept:
+                        self._queues[key] = kept
+                    else:
+                        self._queues.pop(key, None)
+                    return {"status": "dequeued", "path": norm, "agent": agent, "promoted_agent": None}
+            return {"status": "noop", "path": norm, "agent": agent, "promoted_agent": None}
+
+    async def sweep_expired(self) -> list[dict[str, Any]]:
+        async with self._get_lock():
+            return self._sweep_locked()
+
+    async def snapshot(self, project_id: str = "") -> dict[str, Any]:
+        async with self._get_lock():
+            self._sweep_locked()
+            now_m = time.monotonic()
+            active = []
+            for (pid, norm), entry in sorted(self._locks.items()):
+                if project_id and pid != project_id:
+                    continue
+                q = self._queues.get((pid, norm)) or deque()
+                active.append({
+                    "project_id": pid,
+                    "path": norm,
+                    "agent": entry["agent"],
+                    "task_id": entry.get("task_id"),
+                    "run_id": entry.get("run_id"),
+                    "ttl_s": entry["ttl_s"],
+                    "remaining_s": round(max(0.0, entry["expires_at"] - now_m), 2),
+                    "queue": [
+                        {"agent": it["agent"], "task_id": it.get("task_id"), "position": idx + 1}
+                        for idx, it in enumerate(q)
+                    ],
+                })
+            return {"project_id": project_id, "active_count": len(active), "locks": active}
+
+    def active_count_sync(self, project_id: str = "") -> int:
+        now_m = time.monotonic()
+        self._sweep_locked(now_m)
+        return sum(1 for (pid, _), e in self._locks.items() if (not project_id or pid == project_id) and e["expires_at"] > now_m)
+
+
+lock_manager = _DynamicLockManager()
+
+
+class LockAcquireIn(BaseModel):
+    project_id: str
+    path: str
+    agent: str
+    task_id: Optional[int] = None
+    run_id: Optional[str] = None
+    ttl_s: float = DEFAULT_LOCK_TTL_S
+
+
+class LockReleaseIn(BaseModel):
+    project_id: str
+    path: str
+    agent: str
+
+
+async def acquire_file_lock(body: LockAcquireIn):
+    with session() as conn:
+        p = get_project_or_404(conn, body.project_id)
+        root = p["path"]
+    try:
+        return await lock_manager.acquire(
+            project_id=body.project_id,
+            path=body.path,
+            agent=body.agent,
+            task_id=body.task_id,
+            run_id=body.run_id,
+            ttl_s=body.ttl_s,
+            root=root,
+        )
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+async def renew_file_lock(body: LockAcquireIn):
+    with session() as conn:
+        p = get_project_or_404(conn, body.project_id)
+        root = p["path"]
+    try:
+        return await lock_manager.renew(
+            project_id=body.project_id,
+            path=body.path,
+            agent=body.agent,
+            ttl_s=body.ttl_s,
+            root=root,
+        )
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+async def release_file_lock(body: LockReleaseIn):
+    with session() as conn:
+        p = get_project_or_404(conn, body.project_id)
+        root = p["path"]
+    try:
+        return await lock_manager.release(
+            project_id=body.project_id,
+            path=body.path,
+            agent=body.agent,
+            root=root,
+        )
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+async def file_locks_queue(project_id: str = ""):
+    return await lock_manager.snapshot(project_id)

@@ -12,6 +12,7 @@ import {
 } from "@/shared/components/Shared";
 import McpForm from "@/features/integrations/components/McpForm";
 import ImportAgentMcpsModal from "@/features/integrations/components/ImportAgentMcpsModal";
+import ConnectorAccessPanel from "@/features/integrations/components/ConnectorAccessPanel";
 import InfoNote from "@/shared/components/InfoNote";
 import { OpenApiForm, OpenApiPanel, sourceOf } from "@/features/integrations/components/OpenApi";
 import ModuleTemplates from "@/features/rules-skills/components/ModuleTemplates";
@@ -903,6 +904,7 @@ export default function Mcps({
             },
           ]}
         />
+        <ConnectorAccessPanel />
       </div>
     </section>
   );

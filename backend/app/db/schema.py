@@ -214,4 +214,39 @@ MIGRATIONS = [
     # Capturas de evidencia QA en test_runs y qa_reports
     "ALTER TABLE test_runs ADD COLUMN screenshots TEXT NOT NULL DEFAULT '[]'",
     "ALTER TABLE qa_reports ADD COLUMN screenshots TEXT NOT NULL DEFAULT '[]'",
+    # S2S-089: auditoría en tiempo real de accesos de agentes
+    """CREATE TABLE IF NOT EXISTS agent_access_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      project_id TEXT NOT NULL DEFAULT '',
+      task_id INTEGER,
+      agent TEXT NOT NULL,
+      client TEXT NOT NULL DEFAULT '',
+      action TEXT NOT NULL DEFAULT '',
+      method TEXT NOT NULL DEFAULT 'GET',
+      path TEXT NOT NULL DEFAULT '',
+      status INTEGER NOT NULL DEFAULT 200,
+      ok INTEGER NOT NULL DEFAULT 1,
+      duration_ms INTEGER NOT NULL DEFAULT 0,
+      summary TEXT NOT NULL DEFAULT '',
+      data TEXT NOT NULL DEFAULT '{}',
+      created_at TEXT NOT NULL
+    )""",
+    "CREATE INDEX IF NOT EXISTS ix_agent_access_created ON agent_access_logs(created_at DESC)",
+    "CREATE INDEX IF NOT EXISTS ix_agent_access_project ON agent_access_logs(project_id, created_at DESC)",
+    "CREATE INDEX IF NOT EXISTS ix_agent_access_agent ON agent_access_logs(agent, created_at DESC)",
+    # S2S-104: lecciones consolidadas e índice de búsqueda para tareas cerradas o con QA
+    """CREATE TABLE IF NOT EXISTS task_lessons (
+      task_id INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+      workspace_id TEXT NOT NULL DEFAULT 'default',
+      project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      code TEXT NOT NULL DEFAULT '',
+      title TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'done',
+      summary TEXT NOT NULL DEFAULT '',
+      lessons TEXT NOT NULL DEFAULT '[]',
+      modules TEXT NOT NULL DEFAULT '[]',
+      updated_at TEXT NOT NULL
+    )""",
+    "CREATE INDEX IF NOT EXISTS ix_task_lessons_project ON task_lessons(project_id, updated_at DESC)",
+    "CREATE INDEX IF NOT EXISTS ix_task_lessons_ws ON task_lessons(workspace_id, updated_at DESC)",
 ]

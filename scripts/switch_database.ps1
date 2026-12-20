@@ -19,7 +19,10 @@ function Set-SwitchState([string]$Status, [string]$Step, [string]$Err = "") {
 
 try {
   if ($ResetPostgres) {
-    Set-SwitchState "waiting-admin" "Acepta el aviso de Windows (UAC) para restablecer la contraseña de PostgreSQL…"
+    # Si Spec2Ship ya es administrador, Windows no muestra UAC (el usuario lo confirmó en el panel)
+    $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    $step = if ($isAdmin) { "Restableciendo el acceso a PostgreSQL…" } else { "Acepta el aviso de Windows (UAC) para restablecer la contraseña de PostgreSQL…" }
+    Set-SwitchState "waiting-admin" $step
     $installer = Join-Path $AppRoot "scripts\install-windows.ps1"
     $argList = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$installer`"", "-ConfigurePostgres", "-ResetPassword", "-NoPause")
     try {

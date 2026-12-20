@@ -475,13 +475,23 @@ def get_project(project_id: str):
 
 def update_project(project_id: str, body: ProjectPatch):
     changes = body.model_dump(exclude_none=True)
+    phase_policy = changes.pop("phase_policy", None)
     _check_connection(changes.get("repo_connection"))
     if "methodology_key" in changes:
         changes["methodology_key"] = _validate_methodology(changes["methodology_key"])
-    if "methodology_config" in changes:
-        changes["methodology_config"] = json.dumps(changes["methodology_config"], ensure_ascii=False)
     with session() as conn:
-        get_project_or_404(conn, project_id)
+        cur = get_project_or_404(conn, project_id)
+        if phase_policy is not None:
+            base_cfg = cur.get("methodology_config")
+            if isinstance(base_cfg, str):
+                try:
+                    base_cfg = json.loads(base_cfg)
+                except ValueError:
+                    base_cfg = {}
+            merged_cfg = {**(base_cfg if isinstance(base_cfg, dict) else {}), **(changes.get("methodology_config") or {}), "phase_policy": phase_policy}
+            changes["methodology_config"] = merged_cfg
+        if "methodology_config" in changes:
+            changes["methodology_config"] = json.dumps(changes["methodology_config"], ensure_ascii=False)
         if changes:
             sets = ", ".join(f"{k}=?" for k in changes)
             conn.execute(f"UPDATE projects SET {sets}, updated_at=? WHERE id=?",
@@ -656,9 +666,22 @@ def bootstrap_project(project_id: str, body: BootstrapIn = BootstrapIn()):
             agents_configured.append(entry)
 
     from app.core.config import DEFAULT_METHODOLOGY_KEY, METHODOLOGY_CATALOG
+    # Si el repositorio pertenece a un proyecto lógico, su metodología efectiva sale del proyecto lógico
     mkey = p.get("methodology_key") or DEFAULT_METHODOLOGY_KEY
-    mbase = METHODOLOGY_CATALOG.get(mkey, METHODOLOGY_CATALOG[DEFAULT_METHODOLOGY_KEY])
     mcfg = p.get("methodology_config") if isinstance(p.get("methodology_config"), dict) else {}
+    logical_name = ""
+    if p.get("logical_project_id"):
+        with session() as conn:
+            lp = row(conn.execute(
+                "SELECT name, methodology_key, methodology_config FROM logical_projects WHERE id=?",
+                (p["logical_project_id"],),
+            ).fetchone())
+        if lp:
+            logical_name = lp.get("name") or ""
+            mkey = lp.get("methodology_key") or mkey
+            if isinstance(lp.get("methodology_config"), dict) and lp["methodology_config"]:
+                mcfg = lp["methodology_config"]
+    mbase = METHODOLOGY_CATALOG.get(mkey, METHODOLOGY_CATALOG[DEFAULT_METHODOLOGY_KEY])
     methodology = {**mbase, "config": mcfg}
 
     # Autoconfiguración de regla operativa por metodología sin sobrescribir cambios manuales
@@ -668,14 +691,24 @@ def bootstrap_project(project_id: str, body: BootstrapIn = BootstrapIn()):
         meth_rule_file.parent.mkdir(parents=True, exist_ok=True)
         stages_md = " -> ".join(methodology["stages"])
         arts_md = ", ".join(f"`{a}`" for a in methodology["required_artifacts"])
-        meth_rule_file.write_text(
-            f"# Metodología del proyecto: {methodology['name']} (`{mkey}`)\n\n"
+        by_stage = methodology.get("artifacts_by_stage") or {}
+        by_stage_lines = "\n".join(
+            f"  - `{st}`: " + ", ".join(f"`{a}`" for a in arts)
+            for st, arts in by_stage.items()
+        )
+        skills_md = ", ".join(f"`{s}`" for s in (methodology.get("recommended_skills") or []))
+        header_extra = f" (proyecto lógico: **{logical_name}**)" if logical_name else ""
+        body_md = (
+            f"# Metodología del proyecto: {methodology['name']} (`{mkey}`){header_extra}\n\n"
             f"- **Etapas activas:** {stages_md}\n"
             f"- **Artefactos requeridos:** {arts_md}\n"
-            f"- **Revisión de plan obligatoria:** {'Sí' if methodology.get('require_plan_review') else 'No'}\n"
-            f"- **Reporte QA obligatorio:** {'Sí' if methodology.get('require_qa_report') else 'No'}\n",
-            encoding="utf-8",
+            + (f"- **Artefactos por etapa:**\n{by_stage_lines}\n" if by_stage_lines else "")
+            + (f"- **Skills recomendadas:** {skills_md}\n" if skills_md else "")
+            + (f"- **Guía de planificación:** {methodology['planning_guide']}\n" if methodology.get("planning_guide") else "")
+            + f"- **Revisión de plan obligatoria:** {'Sí' if methodology.get('require_plan_review') else 'No'}\n"
+            + f"- **Reporte QA obligatorio:** {'Sí' if methodology.get('require_qa_report') else 'No'}\n"
         )
+        meth_rule_file.write_text(body_md, encoding="utf-8")
         meth_rule_created = True
         try:
             with session() as conn:

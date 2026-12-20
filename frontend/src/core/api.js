@@ -35,6 +35,7 @@ async function request(method, path, body) {
     const detail = data?.detail
     const err = new Error(typeof detail === 'string' ? detail : Array.isArray(detail) ? detail.map((d) => d.msg).join('; ') : res.statusText)
     err.status = res.status
+    err.detail = detail // p. ej. errores 422 por campo: [{ field, loc, msg }]
     throw err
   }
   return data

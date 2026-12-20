@@ -79,7 +79,7 @@ def test_installer_offers_and_copies_sqlite_data_once(tmp_path, pg_target):
     . '{INSTALLER}'
     $script:App = '{APP}'
     $script:Root = '{tmp_path}'
-    $script:OrchPgUrl = '{pg_target}'
+    function Get-OrchPgUrl {{ return '{pg_target}' }}  # S2S-123: la URL sale del puerto guardado
     $script:DbResult = New-DbResult 'postgresql'
     Invoke-OrchDataMigration
     Write-Host '--- segunda vez ---'

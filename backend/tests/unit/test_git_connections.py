@@ -21,7 +21,7 @@ class FakeHosts:
     def __init__(self):
         self.calls: list[tuple[str, str, str]] = []
 
-    def __call__(self, req, timeout=None):
+    def __call__(self, req, timeout=None, context=None):  # S2S-128: open_url pasa el contexto TLS de la conexión
         u = urllib.parse.urlparse(req.full_url)
         h = {k.lower(): v for k, v in req.header_items()}
         tok = h.get("private-token") or h.get("authorization", "").removeprefix("Bearer ")

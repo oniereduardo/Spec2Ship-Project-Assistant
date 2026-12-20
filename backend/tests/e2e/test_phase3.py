@@ -67,7 +67,7 @@ def test_github_and_hosting(client, root, monkeypatch):
             {"id": 1, "conclusion": "failure", "status": "completed", "head_branch": "feat", "head_sha": "abcdef123456",
              "name": "CI", "updated_at": "2026-12-01T10:05:00Z", "html_url": "https://github.com/acme/ghdemo/actions/runs/1"}]},
     }
-    monkeypatch.setattr(repo, "_gh", lambda api, token, path: fake[path])
+    monkeypatch.setattr(repo, "_gh", lambda api, token, path, conn_id=None: fake[path])
     h = client.get("/api/repo/ghdemo/hosting?refresh=true").json()
     assert h["provider"] == "github" and h["merge_requests"][0]["iid"] == 7 and h["pipelines"][0]["status"] == "failed"
     assert client.get("/api/repo/ghdemo").json()["provider"] == "github"

@@ -171,6 +171,7 @@ def test_task_dependencies_and_dashboard_attention(client):
     assert any(a["kind"] == "BLOQUEADA" and a["task_id"] == blocked["id"] and "DP-001" in a["sub"] for a in dash["attention"])
 
     # Al completar la dependencia, deja de bloquear
+    client.patch(f"/api/tasks/{dep['id']}", json={"status": "in_progress"})
     client.patch(f"/api/tasks/{dep['id']}", json={"status": "done"})
     listed2 = next(x for x in client.get("/api/tasks", params={"project_id": "alpha"}).json() if x["id"] == blocked["id"])
     assert listed2["blocked_by"] == []
@@ -187,18 +188,20 @@ def test_closing_with_open_dependencies_requires_reason(client):
     dep = _new(client, code="CD-001", title="Dependencia")
     task = _new(client, code="CD-002", title="Dependiente")
     client.post(f"/api/tasks/{task['id']}/deps", json={"depends_on_id": dep["id"]})
+    # Pasar a in_progress para que la transición hacia done sea válida y dispare el bloqueo por dependencia abierta
+    assert client.patch(f"/api/tasks/{task['id']}", json={"status": "in_progress"}).status_code == 200
 
     r = client.patch(f"/api/tasks/{task['id']}", json={"status": "done"})
     assert r.status_code == 409 and "CD-001 (pending)" in r.json()["detail"]
-    assert client.get(f"/api/tasks/{task['id']}").json()["status"] == "pending"
+    assert client.get(f"/api/tasks/{task['id']}").json()["status"] == "in_progress"
     r_en = client.patch(f"/api/tasks/{task['id']}", json={"status": "done"}, headers={"X-Orchestrator-Lang": "en"})
     assert r_en.status_code == 409 and r_en.json()["detail"].startswith("Cannot close: it depends on open tasks (CD-001 (pending)). Close them")
 
     # Otros cambios de estado no se bloquean
     assert client.patch(f"/api/tasks/{task['id']}", json={"status": "testing"}).status_code == 200
-    # El lote omite la tarea y lo informa
-    bulk = client.post("/api/tasks/bulk", json={"ids": [task["id"]], "status": "done"}).json()
-    assert bulk["updated"] == 0 and bulk["skipped"][0]["id"] == task["id"]
+    # El lote rechaza con 409 si todas las tareas quedan bloqueadas
+    bulk_resp = client.post("/api/tasks/bulk", json={"ids": [task["id"]], "status": "done"})
+    assert bulk_resp.status_code == 409 and "CD-001 (pending)" in bulk_resp.json()["detail"]
 
     forced = client.patch(f"/api/tasks/{task['id']}", json={"status": "done", "force_reason": "Solo falta una prueba manual"})
     assert forced.status_code == 200 and forced.json()["status"] == "done"
@@ -208,7 +211,9 @@ def test_closing_with_open_dependencies_requires_reason(client):
     # Una vez cerrada la dependencia, se cierra sin motivo
     other = _new(client, code="CD-003", title="Otra dependiente")
     client.post(f"/api/tasks/{other['id']}/deps", json={"depends_on_id": dep["id"]})
+    client.patch(f"/api/tasks/{dep['id']}", json={"status": "in_progress"})
     client.patch(f"/api/tasks/{dep['id']}", json={"status": "done"})
+    client.patch(f"/api/tasks/{other['id']}", json={"status": "in_progress"})
     assert client.patch(f"/api/tasks/{other['id']}", json={"status": "done"}).status_code == 200
 
 
@@ -218,6 +223,7 @@ def test_reopening_a_task_warns_closed_dependents_and_list_splits_states(client)
     dep = _new(client, code="RO-001", title="Habilitadora", status="done")
     closed = _new(client, code="RO-002", title="Cerrada dependiente")
     client.post(f"/api/tasks/{closed['id']}/deps", json={"depends_on_id": dep["id"]})
+    assert client.patch(f"/api/tasks/{closed['id']}", json={"status": "in_progress"}).status_code == 200
     assert client.patch(f"/api/tasks/{closed['id']}", json={"status": "done"}).status_code == 200
 
     client.patch(f"/api/tasks/{dep['id']}", json={"status": "testing", "note": "Reabierta por auditoría"})

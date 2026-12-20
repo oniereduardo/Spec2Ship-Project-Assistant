@@ -104,6 +104,181 @@ jobs:
           curl -fsS "http://127.0.0.1:8123/api/health"
           "$ORCH_ROOT/bin/orch" version
           "$ORCH_ROOT/stop.sh"
+      # S2S-119: el runner de Ubuntu trae PostgreSQL 16 instalado pero parado y sin usuario para Spec2Ship.
+      # install.sh --configure-postgres lo arranca, crea el usuario con contraseña (~/.pgpass) y la base, sin preguntas.
+      - name: install.sh --configure-postgres deja PostgreSQL listo (Ubuntu)
+        if: matrix.os == 'ubuntu-latest'
+        env:
+          ORCH_ROOT: ${{ runner.temp }}/orch
+          ORCH_PORT: "8123"
+          ORCH_ASSUME_YES: "1"
+        run: |
+          bash "$ORCH_ROOT/app/install.sh" --configure-postgres
+          test "$(stat -c %a ~/.pgpass)" = 600
+          psql -X -w -h localhost -d spec2ship -tAc 'select current_user'
+          "$ORCH_ROOT/start.sh"
+          engine="$(curl -fsS "http://127.0.0.1:8123/api/health" | python3 -c 'import json,sys; print(json.load(sys.stdin)["db_engine"])')"
+          echo "db_engine=$engine"
+          "$ORCH_ROOT/stop.sh"
+          test "$engine" = postgresql
+
+      # S2S-114: en un macOS y un Ubuntu limpios, uninstall.sh quita lo que dejó la instalación (con el arranque
+      # automático activado) y nada más: Python, Node.js, Git y PostgreSQL siguen.
+      - name: uninstall.sh deja el equipo limpio
+        env:
+          ORCH_ROOT: ${{ runner.temp }}/orch
+          ORCH_PORT: "8123"
+        run: |
+          set -u
+          "$ORCH_ROOT/start.sh"
+          curl -fsS "http://127.0.0.1:8123/api/health"
+          TOKEN="$(python3 -c 'import json,os; print(json.load(open(os.environ["ORCH_ROOT"] + "/config.json"))["token"])')"
+          curl -fsS -X POST "http://127.0.0.1:8123/api/system/autostart" -H "Authorization: Bearer $TOKEN" \
+            -H "X-Orchestrator-Client: ci" -H "Content-Type: application/json" -d '{"enabled": true, "confirm": true}'
+          echo
+          if [ "$RUNNER_OS" = macOS ]; then AUTO="$HOME/Library/LaunchAgents/com.ai-orchestrator.backend.plist"
+            LAUNCHER="$HOME/Applications/Spec2Ship Project Assistant.app"
+          else AUTO="$HOME/.config/systemd/user/ai-orchestrator.service"
+            LAUNCHER="$HOME/.local/share/applications/spec2ship.desktop"; fi
+          test -e "$AUTO" || { echo "::error title=s2s-114::no se activó el arranque automático ($AUTO)"; exit 1; }
+          ls -d "$LAUNCHER" || echo "(sin lanzador visual)"
+          "$ORCH_ROOT/app/uninstall.sh" --dry-run
+          test -d "$ORCH_ROOT" || { echo "::error title=s2s-114::--dry-run borró la carpeta de datos"; exit 1; }
+          "$ORCH_ROOT/app/uninstall.sh" --yes
+          sleep 3
+          fail=0
+          chk() { if eval "$2"; then echo "✓ $1"; else echo "::error title=s2s-114::$1"; fail=1; fi; }
+          chk "sin carpeta de datos" '[ ! -e "$ORCH_ROOT" ]'
+          chk "backend parado" '! curl -fsS http://127.0.0.1:8123/api/health >/dev/null 2>&1'
+          chk "sin arranque automático" '[ ! -e "$AUTO" ]'
+          chk "sin lanzador" '[ ! -e "$LAUNCHER" ]'
+          chk "sin enlaces org/orch hacia Spec2Ship" '! readlink /usr/local/bin/org 2>/dev/null | grep -q "$ORCH_ROOT"'
+          chk "sin líneas en el perfil" '! grep -qs "$ORCH_ROOT" ~/.zshrc ~/.bashrc ~/.profile'
+          if [ "$RUNNER_OS" = macOS ]; then
+            chk "LaunchAgent descargado" '! launchctl list | grep -q com.ai-orchestrator.backend'
+          fi
+          chk "Python, Node.js y Git siguen" 'command -v python3 >/dev/null && command -v node >/dev/null && command -v git >/dev/null'
+          exit $fail
+
+  # S2S-125: el repositorio del sistema trae un PostgreSQL anterior al 16 (o un Git anterior al 2.29); install.sh añade
+  # el oficial y deja Spec2Ship en PostgreSQL 16. Contenedores limpios como root y sin systemd.
+  linux-postgres16:
+    name: Linux · ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: "Debian 12 · PostgreSQL 16", image: "debian:12", mode: postgres, old: "" }
+          - { name: "Ubuntu 22.04 · PostgreSQL 16 junto al 14", image: "ubuntu:22.04", mode: postgres, old: "14" }
+          - { name: "AlmaLinux 9 · PostgreSQL 16 (PGDG)", image: "almalinux:9", mode: postgres, old: "" }
+          - { name: "Ubuntu 20.04 · Git 2.29", image: "ubuntu:20.04", mode: git, old: "" }
+          # S2S-119: PostgreSQL del sistema (ya 16 o posterior) inicializado y arrancado sin systemd
+          - { name: "Fedora · PostgreSQL del sistema", image: "fedora:latest", mode: postgres, old: "" }
+          - { name: "Arch Linux · PostgreSQL del sistema", image: "archlinux:latest", mode: postgres, old: "" }
+    steps:
+      - name: Checkout (SHA-256)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git clone "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" .
+          git fetch origin "${GITHUB_REF}"
+          git checkout --detach "${GITHUB_SHA}"
+          git remote set-url origin "https://github.com/${GITHUB_REPOSITORY}.git"
+      - name: install.sh en ${{ matrix.image }}
+        run: docker run --rm -v "$PWD:/src" "${{ matrix.image }}" bash /src/.github/ci/linux-pg16.sh "${{ matrix.mode }}" "${{ matrix.old }}"
+
+  # S2S-126: cada conexión GitLab/GitHub puede salir por una red concreta. El socket se ata a la interfaz sin privilegios
+  # (macOS IP_BOUND_IF, Linux SO_BINDTODEVICE, Windows bind «strong host»). En Linux hay dos caminos reales al mismo
+  # destino (s2sA preferido por la tabla y s2sB): atado a s2sB debe salir por s2sB.
+  egress-bind:
+    name: Ruta de salida por interfaz · ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout (SHA-256)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git clone "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" .
+          git fetch origin "${GITHUB_REF}"
+          git checkout --detach "${GITHUB_SHA}"
+          git remote set-url origin "https://github.com/${GITHUB_REPOSITORY}.git"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: psutil
+        run: python -m pip install -q psutil
+      - name: Dos caminos al mismo destino (Linux, como root solo para prepararlos)
+        if: runner.os == 'Linux'
+        run: |
+          set -eux
+          sudo ip netns add s2sns
+          sudo ip link add s2sA type veth peer name nsA
+          sudo ip link add s2sB type veth peer name nsB
+          sudo ip link set nsA netns s2sns
+          sudo ip link set nsB netns s2sns
+          sudo ip addr add 10.98.0.1/24 dev s2sA
+          sudo ip addr add 10.97.0.1/24 dev s2sB
+          sudo ip link set s2sA up
+          sudo ip link set s2sB up
+          sudo ip netns exec s2sns ip addr add 10.98.0.2/24 dev nsA
+          sudo ip netns exec s2sns ip addr add 10.97.0.2/24 dev nsB
+          sudo ip netns exec s2sns ip addr add 10.96.0.1/32 dev lo
+          sudo ip netns exec s2sns ip link set lo up
+          sudo ip netns exec s2sns ip link set nsA up
+          sudo ip netns exec s2sns ip link set nsB up
+          sudo ip route add 10.96.0.1/32 via 10.98.0.2 dev s2sA metric 10
+          sudo ip route add 10.96.0.1/32 via 10.97.0.2 dev s2sB metric 500
+          uname -r
+      - name: La conexión sale por la interfaz elegida (Linux, sin privilegios)
+        if: runner.os == 'Linux'
+        run: |
+          # Eco: devuelve la IP de origen que ve el destino
+          sudo ip netns exec s2sns python3 -c "
+          import socket
+          s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(('10.96.0.1', 8899)); s.listen()
+          while True:
+              c, a = s.accept(); c.sendall((a[0] + '\n').encode()); c.close()
+          " &
+          sleep 1
+          python .github/ci/egress-bind.py linux
+      # S2S-134: VPN de túnel completo (0/1 y 128.0/1 por un dummy) en un namespace propio, para no tocar las rutas del
+      # runner. La LAN (lanC) tiene su puerta de enlace y su DNS; el proceso de Spec2Ship va sin root.
+      - name: Con una VPN de túnel completo sale por la red elegida y con su DNS (Linux, sin privilegios)
+        if: runner.os == 'Linux'
+        run: |
+          set -eux
+          PY="$(command -v python)"
+          sudo ip netns add s2scli
+          sudo ip netns add s2ssrv
+          sudo ip link add lanC type veth peer name lanS
+          sudo ip link set lanC netns s2scli
+          sudo ip link set lanS netns s2ssrv
+          sudo ip netns exec s2ssrv sh -c 'ip link set lo up; ip addr add 10.94.0.1/24 dev lanS; ip link set lanS up
+            ip addr add 10.95.0.1/32 dev lo; ip addr add 10.95.0.53/32 dev lo'
+          sudo ip netns exec s2scli sh -c 'ip link set lo up; ip addr add 10.94.0.2/24 dev lanC; ip link set lanC up
+            ip route add default via 10.94.0.1 dev lanC
+            ip link add s2svpn type dummy; ip addr add 10.93.0.2/24 dev s2svpn; ip link set s2svpn up
+            ip route add 0.0.0.0/1 dev s2svpn; ip route add 128.0.0.0/1 dev s2svpn; ip route'
+          sudo ip netns exec s2ssrv "$PY" .github/ci/egress-bind.py serve-dns 10.95.0.53 10.95.0.1 &
+          sudo ip netns exec s2ssrv "$PY" -c "
+          import socket
+          s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(('10.95.0.1', 8899)); s.listen()
+          while True:
+              c, a = s.accept(); c.sendall((a[0] + '\n').encode()); c.close()
+          " &
+          sleep 1
+          sudo ip netns exec s2scli sudo -u "$USER" "$PY" .github/ci/egress-bind.py vpn
+      - name: La conexión sale por la interfaz elegida (sin privilegios)
+        if: runner.os != 'Linux'
+        shell: bash
+        run: python .github/ci/egress-bind.py otro
 
   install-windows:
     name: Instalación · windows-latest
@@ -166,29 +341,130 @@ jobs:
           ORCH_ROOT: ${{ runner.temp }}\orch
           ORCH_PORT: "8123"
         run: |
-          function Fail([string]$msg) { Write-Host "::error title=uninstall-windows::$($msg -replace '%', '%25')"; exit 1 }
-          $bin = "$env:ORCH_ROOT\bin"
-          $lnk = Join-Path ([Environment]::GetFolderPath('Desktop')) 'Spec2Ship Project Assistant.lnk'
-          function Test-InPath([string]$Scope) { return ((([Environment]::GetEnvironmentVariable('Path', $Scope)) -split ';') -contains $bin) }
-          Write-Host "Antes: PATH usuario=$(Test-InPath 'User') · PATH sistema=$(Test-InPath 'Machine') · acceso directo=$(Test-Path $lnk)"
-          & "$env:ORCH_ROOT\app\uninstall.ps1" -DryRun
-          if ($LASTEXITCODE -ne 0) { Fail "uninstall.ps1 -DryRun salió con $LASTEXITCODE" }
-          if (-not (Test-Path "$env:ORCH_ROOT\config.json")) { Fail '-DryRun no debe borrar nada' }
-          $out = & "$env:ORCH_ROOT\app\uninstall.ps1" -Yes *>&1 | Out-String
-          $rc = $LASTEXITCODE
-          Write-Host $out
-          $tail = (($out -split "`r?`n" | Where-Object { $_.Trim() } | Select-Object -Last 15) -join ' | ')
-          if ($rc -ne 0) { Fail "uninstall.ps1 salió con ${rc}: $tail" }
-          for ($i = 0; $i -lt 30 -and (Test-Path $env:ORCH_ROOT); $i++) { Start-Sleep -Seconds 1 }
-          $left = @()
-          if (Test-Path $env:ORCH_ROOT) { $left += "carpeta $env:ORCH_ROOT ($((Get-ChildItem $env:ORCH_ROOT -Recurse -ErrorAction SilentlyContinue | Select-Object -First 5 | ForEach-Object FullName) -join ', '))" }
-          if (Test-InPath 'User') { $left += 'entrada en el PATH de usuario' }
-          if (Test-InPath 'Machine') { $left += 'entrada en el PATH del sistema' }
-          if (Test-Path $lnk) { $left += 'acceso directo del Escritorio' }
-          if (Test-Path "$env:LOCALAPPDATA\orquestador") { $left += 'estado del instalador' }
-          if ($left) {
-            $procs = Get-CimInstance Win32_Process | Where-Object { "$($_.ExecutablePath) $($_.CommandLine)" -like "*$env:ORCH_ROOT*" } |
-              ForEach-Object { "$($_.ProcessId) $($_.Name)" }
-            Fail ('Tras desinstalar quedó: ' + ($left -join '; ') + " · procesos: $($procs -join ', ') · salida: $tail")
+          function Fail([string]$msg) { Write-Host "::error title=uninstall-windows::$($msg -replace '%', '%25' -replace "`r?`n", ' | ')"; exit 1 }
+          # Como lo ejecuta el usuario: otro powershell con -File, con su salida y su código de salida
+          function Invoke-Uninstall([string[]]$UArgs) {
+            $ErrorActionPreference = 'Continue'
+            $o = & powershell -NoProfile -ExecutionPolicy Bypass -File "$env:ORCH_ROOT\app\uninstall.ps1" @UArgs 2>&1 | Out-String
+            return @{ rc = $LASTEXITCODE; out = $o }
           }
-          Write-Host 'Desinstalación completa: no queda nada de Spec2Ship.'
+          try {
+            $bin = "$env:ORCH_ROOT\bin"
+            $lnk = Join-Path ([Environment]::GetFolderPath('Desktop')) 'Spec2Ship Project Assistant.lnk'
+            function Test-InPath([string]$Scope) { return ((([Environment]::GetEnvironmentVariable('Path', $Scope)) -split ';') -contains $bin) }
+            Write-Host "Antes: PATH usuario=$(Test-InPath 'User') · PATH sistema=$(Test-InPath 'Machine') · acceso directo=$(Test-Path $lnk)"
+            $r = Invoke-Uninstall @('-DryRun')
+            Write-Host $r.out
+            if ($r.rc -ne 0) { Fail "uninstall.ps1 -DryRun salió con $($r.rc)" }
+            if (-not (Test-Path "$env:ORCH_ROOT\config.json")) { Fail '-DryRun no debe borrar nada' }
+            # Procesos que siguen usando la carpeta tras parar el backend. Las rutas van por variable de entorno, no en
+            # la línea de órdenes, como el Python base que lanza el python.exe del venv o un editor con un archivo abierto.
+            # 1) Un programa ajeno con un archivo abierto: se nombra con su PID y no se quita nada
+            "x" | Set-Content "$env:ORCH_ROOT\ci-lock.txt"
+            $env:S2S_LOCK_FILE = "$env:ORCH_ROOT\ci-lock.txt"
+            $holder = Start-Process powershell -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile', '-Command',
+              '$f = [IO.File]::Open($env:S2S_LOCK_FILE, ''Open'', ''Read'', ''None''); Start-Sleep -Seconds 600'
+            Start-Sleep -Seconds 3
+            if ($holder.HasExited) { Fail 'el programa que simula el archivo abierto terminó antes de tiempo' }
+            $r = Invoke-Uninstall @('-Yes')
+            Stop-Process -Id $holder.Id -Force -ErrorAction SilentlyContinue
+            $holder.WaitForExit(15000) | Out-Null
+            Write-Host $r.out
+            if ($r.rc -ne 1 -or $r.out -notmatch "PID $($holder.Id)\b") { Fail "con un archivo abierto por otro programa debía nombrarlo (PID $($holder.Id)) y salir con 1; salió con $($r.rc): $($r.out)" }
+            if (-not (Test-Path "$env:ORCH_ROOT\config.json")) { Fail 'con un archivo abierto por otro programa no debía quitar nada' }
+            Remove-Item "$env:ORCH_ROOT\ci-lock.txt" -Force
+            # 2) Un Python con una DLL cargada de la carpeta: es de Spec2Ship, se cierra y la carpeta se borra.
+            # El Python de setup-python, fuera de la carpeta (el del venv estaría dentro y se cerraría por su ruta).
+            $dll = Get-ChildItem $env:pythonLocation -Filter 'python3.dll' | Select-Object -First 1
+            if (-not $dll) { Fail "no se encontró python3.dll en $env:pythonLocation" }
+            Copy-Item $dll.FullName "$env:ORCH_ROOT\ci-lock.dll"
+            $env:S2S_LOCK_FILE = "$env:ORCH_ROOT\ci-lock.dll"
+            $py = Start-Process (Join-Path $env:pythonLocation 'python.exe') -PassThru -WindowStyle Hidden -ArgumentList '-c',
+              '"import ctypes, os, time; ctypes.WinDLL(os.environ[''S2S_LOCK_FILE'']); time.sleep(600)"'
+            Start-Sleep -Seconds 3
+            if ($py.HasExited) { Fail "el Python que simula la DLL cargada terminó antes de tiempo (código $($py.ExitCode))" }
+            $r = Invoke-Uninstall @('-Yes')
+            Write-Host $r.out
+            $tail = (($r.out -split "`r?`n" | Where-Object { $_.Trim() } | Select-Object -Last 15) -join ' | ')
+            if ($r.rc -ne 0) { Fail "uninstall.ps1 salió con $($r.rc): $tail" }
+            if (-not $py.HasExited) { Fail "el Python con la DLL de la carpeta (PID $($py.Id)) sigue vivo" }
+            for ($i = 0; $i -lt 30 -and (Test-Path $env:ORCH_ROOT); $i++) { Start-Sleep -Seconds 1 }
+            $left = @()
+            if (Test-Path $env:ORCH_ROOT) { $left += "carpeta $env:ORCH_ROOT ($((Get-ChildItem $env:ORCH_ROOT -Recurse -ErrorAction SilentlyContinue | Select-Object -First 5 | ForEach-Object FullName) -join ', '))" }
+            if (Test-InPath 'User') { $left += 'entrada en el PATH de usuario' }
+            if (Test-InPath 'Machine') { $left += 'entrada en el PATH del sistema' }
+            if (Test-Path $lnk) { $left += 'acceso directo del Escritorio' }
+            if (Test-Path "$env:LOCALAPPDATA\orquestador") { $left += 'estado del instalador' }
+            if ($left) {
+              $procs = Get-CimInstance Win32_Process | Where-Object { "$($_.ExecutablePath) $($_.CommandLine)" -like "*$env:ORCH_ROOT*" } |
+                ForEach-Object { "$($_.ProcessId) $($_.Name)" }
+              Fail ('Tras desinstalar quedó: ' + ($left -join '; ') + " · procesos: $($procs -join ', ') · salida: $tail")
+            }
+            Write-Host 'Desinstalación completa: no queda nada de Spec2Ship.'
+          } catch {
+            Fail ($_.Exception.Message + ' @ ' + $_.InvocationInfo.PositionMessage)
+          }
+
+  # S2S-122: el repositorio usa SHA-256. El Git mínimo de los instaladores debe poder clonarlo, traer los tags,
+  # anclarse a uno (actualización desde el panel) y volver a la rama con pull (orch update). Se prueba con MinGit
+  # portable de esa versión; la versión anterior (2.28) debe fallar, o el mínimo podría bajar.
+  git-minimum:
+    name: Git mínimo · SHA-256
+    runs-on: windows-latest
+    steps:
+      - name: Checkout (SHA-256)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git clone "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" .
+          git fetch origin "${GITHUB_REF}"
+          git checkout --detach "${GITHUB_SHA}"
+      - name: El mínimo clona, el anterior no
+        # pwsh y no Windows PowerShell 5.1: 5.1 lee este script como cp1252 y el byte 0x93 de un carácter UTF-8
+        # (por ejemplo «✓») es una comilla tipográfica que corta las cadenas.
+        shell: pwsh
+        run: |
+          # GitHub pone «$ErrorActionPreference = 'stop'» y al final hace «exit $LASTEXITCODE» (la 2.28 falla a propósito):
+          # por eso Continue y exit 0 explícito.
+          $ErrorActionPreference = 'Continue'
+          $ProgressPreference = 'SilentlyContinue'  # PS 5.1: la barra de Invoke-WebRequest lo hace muy lento
+          function Stop-CiStep([string]$msg) { Write-Host "::error title=git-minimo::$(($msg -replace '%', '%25') -replace "`r?`n", '%0A')"; exit 1 }
+          trap { Stop-CiStep "$($_.Exception.Message) @ $($_.InvocationInfo.PositionMessage)" }
+          $min = [regex]::Match((Get-Content scripts\install-windows.ps1 -Raw), "git\s*=\s*'(\d+\.\d+\.\d+)'").Groups[1].Value
+          $sh = [regex]::Match((Get-Content install.sh -Raw), 'MIN_GIT="(\d+\.\d+\.\d+)"').Groups[1].Value
+          if (-not $min -or $min -ne $sh) { Stop-CiStep "Mínimo de Git distinto: install-windows.ps1=$min install.sh=$sh" }
+          $repo = "https://github.com/$env:GITHUB_REPOSITORY.git"
+          function Test-Git([string]$ver) {
+            $dir = Join-Path $env:RUNNER_TEMP "mingit-$ver"
+            $zip = "$dir.zip"
+            $url = "https://github.com/git-for-windows/git/releases/download/v$ver.windows.1/MinGit-$ver-64-bit.zip"
+            try { Invoke-WebRequest $url -OutFile $zip -UseBasicParsing -ErrorAction Stop } catch { Stop-CiStep "No se pudo descargar $($url): $($_.Exception.Message)" }
+            Expand-Archive $zip $dir -Force
+            $git = Join-Path $dir 'cmd\git.exe'
+            Write-Host "== $(& $git --version)"
+            $work = Join-Path $env:RUNNER_TEMP "clone-$ver"
+            $env:GIT_TERMINAL_PROMPT = '0'
+            $out = & $git clone --quiet $repo $work 2>&1 | Out-String
+            if ($LASTEXITCODE -ne 0) { return "clone: $($out.Trim())" }
+            $branch = (& $git -C $work rev-parse --abbrev-ref HEAD).Trim()
+            $out = & $git -C $work fetch --quiet --tags origin 2>&1 | Out-String
+            if ($LASTEXITCODE -ne 0) { return "fetch --tags: $($out.Trim())" }
+            $tag = (& $git -C $work tag --sort=-v:refname | Select-Object -First 1)
+            if ($tag) {
+              $out = & $git -C $work checkout --quiet --detach --force "refs/tags/$tag" 2>&1 | Out-String
+              if ($LASTEXITCODE -ne 0) { return "checkout $($tag): $($out.Trim())" }
+              $out = & $git -C $work checkout --quiet $branch 2>&1 | Out-String
+              if ($LASTEXITCODE -ne 0) { return "checkout $($branch): $($out.Trim())" }
+            }
+            $out = & $git -C $work pull --ff-only --quiet 2>&1 | Out-String
+            if ($LASTEXITCODE -ne 0) { return "pull: $($out.Trim())" }
+            return ''
+          }
+          $err = Test-Git $min
+          if ($err) { Stop-CiStep "Git $min (mínimo de los instaladores) no funciona con el repositorio: $err" }
+          Write-Host "OK: Git $min clona, trae tags, se ancla a un tag y hace pull"
+          $err = Test-Git '2.28.0'
+          if ($err) { Write-Host "OK: Git 2.28.0 falla como se espera: $err" }
+          else { Write-Host "::warning title=git-minimo::Git 2.28.0 también funciona: el mínimo ($min) podría bajar" }
+          exit 0

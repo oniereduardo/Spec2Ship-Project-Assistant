@@ -65,7 +65,7 @@ Al abrir `http://127.0.0.1:8000` por primera vez verás un asistente guiado de 6
 
 Puedes configurar o probar integraciones en cualquier momento desde **Ajustes › Integraciones**:
 
-- **GitLab:** dirección de tu instancia (p. ej. `https://gitlab.com`) y un *Personal Access Token* con permiso `read_api`. Habilita la vista de ramas remotas, merge requests abiertas y pipelines en **Repositorio**.
+- **GitLab:** dirección de tu instancia (p. ej. `https://gitlab.com`) y un *Personal Access Token* con permiso `read_api`. Habilita la vista de ramas remotas, merge requests abiertas y pipelines en **Repositorio**. Si al token le falta un permiso, la prueba lo dice y enlaza a la página para crear uno correcto. Si tu empresa usa un proxy que inspecciona HTTPS y su certificado no está instalado en el equipo, «Probar ruta» te deja confiar en él para esa conexión (ver `docs/git-egress.md`).
 - **GitHub:** dirección de la API (`https://api.github.com`) y un *Personal Access Token* de solo lectura (`repo` / `actions:read`). Muestra pull requests abiertas y ejecuciones de GitHub Actions en **Repositorio**.
 - **Basecamp:** credenciales OAuth (`client_id`, `client_secret`, `refresh_token`) e ID de cuenta. Permite publicar reportes mensuales como tareas en un sprint desde **Artefactos** (siempre con vista previa y confirmación explícita).
 

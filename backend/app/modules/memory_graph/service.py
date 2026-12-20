@@ -36,6 +36,95 @@ def get_graph(project_id: Optional[str] = None, include_cross: bool = True):
                 "stats": {"nodes": len(nodes), "edges": len(edges), "by_edge_type": counts}}
 
 
+def sync_logical_project_links(conn=None, *, workspace_id: str | None = None) -> dict[str, int]:
+    """Fase 1: sincroniza nodos `logical_project` y aristas `PART_OF` desde cada `project:<id>`."""
+    from app.core.context import current_workspace_id
+
+    ws = workspace_id or current_workspace_id()
+
+    def _run(c):
+        ts = now()
+        lps = rows(c.execute("SELECT * FROM logical_projects WHERE workspace_id=?", (ws,)).fetchall())
+        projs = rows(c.execute(
+            "SELECT id, name, path, description, stack, logical_project_id, layer_kind, repo_key "
+            "FROM projects WHERE workspace_id=? AND logical_project_id IS NOT NULL",
+            (ws,),
+        ).fetchall())
+        by_lp: dict[str, list[dict]] = {}
+        for p in projs:
+            by_lp.setdefault(p["logical_project_id"], []).append(p)
+
+        nodes_synced = 0
+        edges_synced = 0
+        active_pairs: set[tuple[str, str]] = set()
+        for lp in lps:
+            linked = by_lp.get(lp["id"], [])
+            if not linked:
+                continue
+            lp_nid = f"logical:{lp['id']}"
+            meta = {
+                "logical_project_id": lp["id"],
+                "project_type": lp.get("project_type") or "other",
+                "layers": lp.get("layers") or [],
+                "methodology_key": lp.get("methodology_key") or "spec_driven",
+            }
+            c.execute(
+                """INSERT INTO graph_nodes(
+                     id, workspace_id, visibility, canonical_key, type, node_kind, direction,
+                     project_id, label, description, status, tags, meta, source, updated_at
+                   ) VALUES(?,?,'workspace',?,'project','logical_project','internal',NULL,?,?,'implemented',?,?,'sync',?)
+                   ON CONFLICT(id) DO UPDATE SET
+                     label=excluded.label, description=excluded.description,
+                     node_kind='logical_project', meta=excluded.meta, updated_at=excluded.updated_at""",
+                (
+                    lp_nid, ws, f"proj:logical:{lp['id']}", lp["name"],
+                    lp.get("domain_context") or lp.get("project_type") or "",
+                    json.dumps([lp.get("project_type") or "other"]),
+                    json.dumps(meta, ensure_ascii=False), ts,
+                ),
+            )
+            nodes_synced += 1
+            for p in linked:
+                pnode = graph_sync.node_id_project(p["id"])
+                c.execute(
+                    """INSERT INTO graph_nodes(
+                         id, workspace_id, visibility, canonical_key, type, node_kind, direction,
+                         project_id, label, description, status, tags, meta, source, updated_at
+                       ) VALUES(?,?,'workspace',?,'project','project','internal',?,?,?,'implemented',?,?,'sync',?)
+                       ON CONFLICT(id) DO NOTHING""",
+                    (
+                        pnode, ws, f"proj:{p['id']}", p["id"], p["name"], p.get("description") or "",
+                        json.dumps([p.get("stack") or "general"]),
+                        json.dumps({"path": p["path"], "repo_key": p.get("repo_key") or ""}, ensure_ascii=False), ts,
+                    ),
+                )
+                c.execute(
+                    """INSERT INTO graph_edges(
+                         workspace_id, visibility, source, target, type, relation_label, description, origin, props, updated_at
+                       ) VALUES(?,'workspace',?,?,'PART_OF',?,'Pertenece al proyecto lógico','sync','{}',?)
+                       ON CONFLICT(workspace_id, source, target, type) DO UPDATE SET
+                         relation_label=excluded.relation_label, updated_at=excluded.updated_at""",
+                    (ws, pnode, lp_nid, p.get("layer_kind") or "part_of", ts),
+                )
+                active_pairs.add((pnode, lp_nid))
+                edges_synced += 1
+
+        # Limpiar aristas PART_OF obsoletas de este workspace
+        existing_part_of = rows(c.execute(
+            "SELECT id, source, target FROM graph_edges WHERE workspace_id=? AND type='PART_OF' AND origin='sync'",
+            (ws,),
+        ).fetchall())
+        for e in existing_part_of:
+            if (e["source"], e["target"]) not in active_pairs:
+                c.execute("DELETE FROM graph_edges WHERE id=?", (e["id"],))
+        return {"logical_nodes": nodes_synced, "part_of_edges": edges_synced}
+
+    if conn is not None:
+        return _run(conn)
+    with session() as c:
+        return _run(c)
+
+
 def sync_graph(body: GraphSyncIn | None = None):
     with session() as conn:
         q = "SELECT * FROM projects" + (" WHERE id=?" if body and body.project_id else "")
@@ -43,6 +132,7 @@ def sync_graph(body: GraphSyncIn | None = None):
         if not projects:
             raise HTTPException(404, "Sin proyectos que sincronizar")
         summary = graph_sync.sync(conn, projects)
+        sync_logical_project_links(conn)
     publish("graph.synced", summary)
     return {"synced": summary}
 
@@ -180,6 +270,19 @@ def get_context(
         known_rules=[r.strip() for r in (known_rules or "").split(",") if r.strip()],
     )
     res = build_context_from_db(req).model_dump(mode="json", context={"full": detail == "full", "project_id": project_id})
+    # Fase 1: incluir proyecto lógico y repositorios hermanos vinculados al mismo logical_project_id
+    with session() as conn:
+        p = row(conn.execute("SELECT id, logical_project_id, layer_kind FROM projects WHERE id=?", (project_id,)).fetchone())
+        if p and p.get("logical_project_id"):
+            lp = row(conn.execute("SELECT id, name, project_type, methodology_key, domain_context FROM logical_projects WHERE id=?", (p["logical_project_id"],)).fetchone())
+            if lp:
+                siblings = rows(conn.execute(
+                    "SELECT id, name, layer_kind, stack, analyzer, repo_key FROM projects "
+                    "WHERE logical_project_id=? AND id!=? ORDER BY name",
+                    (lp["id"], project_id),
+                ).fetchall())
+                res["logical_project"] = lp
+                res["sibling_repos"] = siblings
     node_ids = [r["id"] for r in res.get("mandatory_rules", [])[:4]] + [it["node"]["id"] for it in res.get("items", [])[:16]]
     publish_agent_activity({"action": "context", "project_id": project_id, "node_id": f"project:{project_id}", "node_ids": node_ids})
     return res
@@ -301,7 +404,7 @@ def get_topology(
     cluster_stats: dict[str, dict] = {}
     nodes = []
     for n in raw_nodes:
-        kind = "project" if n.get("type") == "project" else (n.get("node_kind") or n.get("type") or "use_case")
+        kind = n.get("node_kind") or ("project" if n.get("type") == "project" else (n.get("type") or "use_case"))
         by_kind[kind] = by_kind.get(kind, 0) + 1
         pid = n.get("project_id") or ""
         pinfo = proj_map.get(pid, {})

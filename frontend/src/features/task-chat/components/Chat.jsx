@@ -1,15 +1,20 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { api, eventsUrl } from "@/core/api";
 import { ago, fmtDateTime, tint } from "@/shared/utils/util";
 import { useData, useToast } from "@/core/live";
 import { useT } from "@/core/i18n";
-import { Btn } from "@/shared/components/Form";
+import { Btn, Select } from "@/shared/components/Form";
 import Icon from "@/shared/components/Icons";
 import { useConfirm } from "@/shared/components/Confirm";
 import { DateSeparator, MessageMenu, ReadTicks, UnreadDivider, dayKey, dayLabel } from "./ChatParts";
+import ConvertToTaskModal, { parseTaskProposal } from "./ConvertToTaskModal";
+
+const ANSI_RE = /\x1b\[[0-9;]*[A-Za-z]/g;
+const stripAnsi = (s = "") => String(s).replace(ANSI_RE, "");
 
 const ARTIFACT_LINE_RE = /^\[(?:Artefacto adjunto|Attached artifact):\s*(.+?)\s*\|\s*([^\s|]+)\s*(?:\|\s*(.+?))?\]$/;
 
-const READ_DELAY_MS = 2500; // S2S-112: tiempo a la vista antes de marcar un mensaje como leído
+const READ_DELAY_MS = 1000; // S2S-112: tiempo a la vista antes de marcar un mensaje como leído
 
 function parseMessageBody(body = "") {
   const lines = String(body || "").split("\n");
@@ -50,7 +55,7 @@ const TONE = {
 };
 
 /** Explica cuándo leerá el agente el mensaje y, si hace falta, cómo pedírselo. */
-function DeliveryHint({ to, pending }) {
+function DeliveryHint({ to, pending, autoWakeProject = null }) {
   const { lang, L } = useT();
   const { data } = useData("/api/agents", ["agent", "message"]);
   const toast = useToast();
@@ -148,6 +153,43 @@ function DeliveryHint({ to, pending }) {
             {L(
               `${to} está configurado sin buzón. Lo que escribas aquí se guarda solo como nota local.`,
               `${to} is configured without an inbox. Anything you write here is saved only as a local note.`,
+            )}
+          </>,
+        )}
+        <button
+          type="button"
+          onClick={() => {
+            try { localStorage.setItem(`orch-chat-hint:${to}`, "1"); } catch {}
+            setDismissed(true);
+          }}
+          style={{
+            padding: 0,
+            border: 0,
+            background: "transparent",
+            color: "var(--muted)",
+            fontSize: 14,
+            lineHeight: 1,
+            cursor: "pointer",
+            flex: "none",
+            position: "absolute",
+            top: 6,
+            right: 8,
+          }}
+        >
+          ×
+        </button>
+      </div>
+    );
+  }
+  if (autoWakeProject) {
+    return (
+      <div style={{ position: "relative" }}>
+        {box(
+          "ok",
+          <>
+            {L(
+              `● Respuesta automática por CLI · Al enviar un mensaje, ${to} se despertará automáticamente en ${autoWakeProject} y responderá aquí.`,
+              `● Automatic CLI reply · Sending a message automatically wakes ${to} in ${autoWakeProject} and streams its reply here.`,
             )}
           </>,
         )}
@@ -333,12 +375,14 @@ export default function Chat({
   projectId = null,
   draftId = null,
   onOpenArtifact = null,
+  onOpenTask = null,
   onRead = null,
 }) {
   const { lang, en, L } = useT();
   const toast = useToast();
   const confirm = useConfirm();
   const [editingId, setEditingId] = useState(null);
+  const [convertMsg, setConvertMsg] = useState(null);
   const [messageBusy, setMessageBusy] = useState("");
   const composerBeforeEdit = useRef(null);
   // Borrador persistente: la clave es por proyecto y por tarea (draftId) si se
@@ -389,8 +433,93 @@ export default function Chat({
   const [attachments, setAttachments] = useState([]);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [artQuery, setArtQuery] = useState("");
+  const [liveRun, setLiveRun] = useState(null);
+  const [stoppingRun, setStoppingRun] = useState(false);
   const pickerRef = useRef(null);
   const { data: allArtifacts } = useData("/api/artifacts", ["artifact"]);
+  const { data: runnerCfg } = useData("/api/agents/runner/config", ["settings"]);
+
+  const autoWakeProject = useMemo(() => {
+    const targetAgent = to && to !== "*" && to !== "Usuario" ? to : null;
+    if (!targetAgent || !runnerCfg?.permissions) return null;
+    const perms = runnerCfg.permissions;
+    if (projectId && perms[projectId]?.[targetAgent]?.enabled) return projectId;
+    for (const [pid, pmap] of Object.entries(perms)) {
+      if (pmap?.[targetAgent]?.enabled) return pid;
+    }
+    return null;
+  }, [runnerCfg, to, projectId]);
+
+  useEffect(() => {
+    const watchAgent = to && to !== "*" && to !== "Usuario" ? to : defaultRecipient;
+    if (!watchAgent || watchAgent === "*" || watchAgent === "Usuario") {
+      setLiveRun(null);
+      return undefined;
+    }
+    let cancelled = false;
+    // Hidratar ejecución en curso al abrir o reabrir el chat para no perder el indicador «Pensando»
+    api
+      .get(`/api/agents/runner/runs?limit=20`)
+      .then((res) => {
+        if (cancelled) return;
+        const list = Array.isArray(res?.runs) ? res.runs : [];
+        const active = list.find(
+          (r) =>
+            r.agent === watchAgent &&
+            (r.status === "running" || r.status === "stopping") &&
+            (!projectId || !r.project_id || r.project_id === projectId),
+        );
+        setLiveRun(active ? { ...active, id: active.id } : null);
+      })
+      .catch(() => {});
+
+    if (typeof EventSource === "undefined") return () => { cancelled = true; };
+    const es = new EventSource(eventsUrl());
+    es.onmessage = (e) => {
+      try {
+        const msg = JSON.parse(e.data);
+        const p = msg.payload || {};
+        if ((msg.event === "runner.status" || msg.event === "agent_run.updated") && p.agent === watchAgent) {
+          if (projectId && p.project_id && p.project_id !== projectId) return;
+          if (p.status === "running" || p.status === "stopping") {
+            const rid = p.run_id || p.id;
+            setLiveRun((cur) => (cur && cur.id === rid ? { ...cur, ...p, id: rid } : { ...p, id: rid }));
+          } else {
+            const rid = p.run_id || p.id;
+            setLiveRun((cur) => (cur && cur.id === rid ? null : cur));
+          }
+        } else if (msg.event === "runner.done" && p.run_id) {
+          setLiveRun((cur) => (cur && cur.id === p.run_id ? null : cur));
+        } else if (msg.event === "runner.error" && p.agent === watchAgent && p.message) {
+          setLiveRun(null);
+          toast(
+            L(`No se pudo despertar a ${watchAgent}`, `Could not wake ${watchAgent}`),
+            p.message,
+            true,
+          );
+        }
+      } catch {
+        /* ignore */
+      }
+    };
+    return () => {
+      cancelled = true;
+      es.close();
+    };
+  }, [to, defaultRecipient, projectId]);
+
+  const stopLiveRun = async () => {
+    if (!liveRun?.id || stoppingRun) return;
+    setStoppingRun(true);
+    try {
+      await api.post(`/api/agents/runner/runs/${liveRun.id}/stop`, {});
+      setLiveRun(null);
+    } catch (e) {
+      toast(L("No se pudo detener la ejecución", "Could not stop run"), e.message, true);
+    } finally {
+      setStoppingRun(false);
+    }
+  };
   const end = useRef(null);
   const listRef = useRef(null);
   const composerRef = useRef(null);
@@ -511,7 +640,11 @@ export default function Chat({
       (entries) => {
         for (const e of entries) {
           const id = Number(e.target.dataset.unreadId);
-          if (e.isIntersecting && e.intersectionRatio >= 0.5) {
+          const minVisiblePx = Math.min(120, ((e.rootBounds?.height) || 300) * 0.35);
+          const visibleEnough =
+            e.isIntersecting &&
+            (e.intersectionRatio >= 0.5 || e.intersectionRect.height >= minVisiblePx);
+          if (visibleEnough) {
             if (timers.has(id) || readSent.current.has(id)) continue;
             timers.set(id, setTimeout(() => {
               timers.delete(id);
@@ -524,7 +657,7 @@ export default function Chat({
           }
         }
       },
-      { root: fill ? listRef.current : null, threshold: [0, 0.5] },
+      { root: fill ? listRef.current : null, threshold: [0, 0.1, 0.5] },
     );
     listRef.current?.querySelectorAll("[data-unread-id]").forEach((el) => io.observe(el));
     return () => io.disconnect();
@@ -700,6 +833,7 @@ export default function Chat({
     const mine = m.sender === "Usuario";
     const k = KIND[m.kind] ?? KIND.comment;
     const parsed = parseMessageBody(m.body);
+    const proposal = !m.task_id ? parseTaskProposal(parsed.text) : null;
     const replyParent = m.reply_to
       ? (messages ?? []).find((x) => x.id === m.reply_to) ?? null
       : null;
@@ -710,6 +844,7 @@ export default function Chat({
     const unreadForMe = !mine && !m.read_at && m.recipient === "Usuario";
     const canReply = !!onSend && !mine && m.recipient === "Usuario";
     const menu = [
+      ...(!m.task_id ? [{ label: L("Crear tarea", "Create task"), icon: "plus", onClick: () => setConvertMsg(m), disabled: !!messageBusy }] : []),
       ...(mine && onEdit ? [{ label: L("Editar", "Edit"), icon: "edit", onClick: () => beginEdit(m), disabled: !!messageBusy || busy || editingId !== null }] : []),
       ...(onDelete ? [{ label: L("Eliminar", "Delete"), icon: "trash", danger: true, onClick: () => removeMessage(m), disabled: !!messageBusy }] : []),
     ];
@@ -757,9 +892,21 @@ export default function Chat({
                   <span style={{ padding: "0 5px", borderRadius: 4, border: `1px solid ${k.c}`, color: k.c }}>{en ? k.en : k.label}</span>
                 )}
                 {showTask && (m.task_code || m.task_id) && (
-                  <span title={m.task_title || ""} style={{ padding: "0 5px", borderRadius: 4, background: "var(--card)", border: "1px solid var(--line)", color: "var(--fg)" }}>
-                    {m.task_code || `#${m.task_id}`}
-                  </span>
+                  onOpenTask ? (
+                    <button
+                      type="button"
+                      className="hv"
+                      onClick={() => onOpenTask({ id: m.task_id, code: m.task_code })}
+                      title={m.task_title || ""}
+                      style={{ padding: "0 5px", borderRadius: 4, background: "var(--card)", border: "1px solid var(--line)", color: "var(--fg)", fontSize: 10, cursor: "pointer" }}
+                    >
+                      {m.task_code || `#${m.task_id}`}
+                    </button>
+                  ) : (
+                    <span title={m.task_title || ""} style={{ padding: "0 5px", borderRadius: 4, background: "var(--card)", border: "1px solid var(--line)", color: "var(--fg)" }}>
+                      {m.task_code || `#${m.task_id}`}
+                    </span>
+                  )
                 )}
               </span>
             )}
@@ -811,7 +958,39 @@ export default function Chat({
                 )}
               </button>
             )}
-            {parsed.text && <span>{parsed.text}</span>}
+            {parsed.text && <span>{proposal ? proposal.body : parsed.text}</span>}
+            {proposal && (
+              <div
+                style={{
+                  marginTop: 6,
+                  padding: "8px 10px",
+                  borderRadius: 8,
+                  border: "1px solid rgba(124,124,240,.42)",
+                  background: "var(--card)",
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 10,
+                  whiteSpace: "normal",
+                }}
+              >
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ fontSize: 11, color: "var(--muted)" }}>
+                    {L("Propuesta de tarea", "Task proposal")}
+                  </div>
+                  <div className="trunc" style={{ fontSize: 12.5, fontWeight: 600 }}>
+                    {proposal.title}
+                  </div>
+                </div>
+                <Btn
+                  primary
+                  type="button"
+                  onClick={() => setConvertMsg(m)}
+                  style={{ padding: "4px 10px", fontSize: 11.5, flex: "none" }}
+                >
+                  {L("Confirmar tarea", "Confirm task")}
+                </Btn>
+              </div>
+            )}
             {parsed.attachments.length > 0 && (
               <div style={{ display: "flex", flexWrap: "wrap", gap: 6, minWidth: 0, maxWidth: "100%" }}>
                 {parsed.attachments.map((att) => (
@@ -931,6 +1110,51 @@ export default function Chat({
         }
         return out;
       })()}
+      {liveRun && (
+        <div
+          className="chat-msg"
+          aria-live="polite"
+          aria-label={L(`${liveRun.agent} está pensando`, `${liveRun.agent} is thinking`)}
+          style={{ display: "flex", justifyContent: "flex-start", alignItems: "center", gap: 8, minWidth: 0 }}
+        >
+          <div
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 10,
+              padding: "10px 14px",
+              borderRadius: "16px 16px 16px 4px",
+              background: "var(--elev)",
+              border: "1px solid var(--line)",
+            }}
+          >
+            <span className="typing-dots" aria-hidden="true">
+              <span />
+              <span />
+              <span />
+            </span>
+            <button
+              type="button"
+              className="hv"
+              disabled={stoppingRun}
+              onClick={stopLiveRun}
+              title={L("Cancelar respuesta", "Cancel response")}
+              aria-label={L("Cancelar respuesta", "Cancel response")}
+              style={{
+                padding: "1px 6px",
+                borderRadius: 999,
+                border: "1px solid var(--line)",
+                color: "var(--muted)",
+                background: "transparent",
+                fontSize: 11,
+                lineHeight: 1.4,
+              }}
+            >
+              ×
+            </button>
+          </div>
+        </div>
+      )}
       <div ref={end} />
     </div>
   );
@@ -951,7 +1175,7 @@ export default function Chat({
           : { display: "flex", flexDirection: "column", gap: 12 }
       }
     >
-      <DeliveryHint to={to} pending={pending} />
+      <DeliveryHint to={to} pending={pending} autoWakeProject={autoWakeProject} />
       <div
         style={{
           border: "1px solid var(--line)",
@@ -1089,7 +1313,7 @@ export default function Chat({
           }}
         >
           {recipientOptions && (
-            <label
+            <div
               style={{
                 display: "flex",
                 alignItems: "center",
@@ -1098,26 +1322,14 @@ export default function Chat({
                 color: "var(--muted)",
               }}
             >
-              {L("Para", "To")}
-              <select
+              <span>{L("Para", "To")}</span>
+              <Select
                 value={to}
-                onChange={(e) => setTo(e.target.value)}
-                className="mono"
-                style={{
-                  fontSize: 11.5,
-                  padding: "3px 6px",
-                  borderRadius: 5,
-                  border: "1px solid var(--line)",
-                  background: "var(--card)",
-                }}
-              >
-                {recipientOptions.map(([v, l]) => (
-                  <option key={v} value={v}>
-                    {l}
-                  </option>
-                ))}
-              </select>
-            </label>
+                onChange={setTo}
+                options={recipientOptions.map(([v, l]) => ({ value: v, label: l }))}
+                style={{ minWidth: 140 }}
+              />
+            </div>
           )}
 
           {/* Selector flotante para adjuntar artefactos */}
@@ -1224,6 +1436,25 @@ export default function Chat({
             )}
           </div>
 
+          {autoWakeProject && (
+            <span
+              title={L(`Al enviar, ${to} se despertará automáticamente en ${autoWakeProject}`, `On send, ${to} will wake up automatically in ${autoWakeProject}`)}
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 5,
+                fontSize: 11,
+                color: "#2FB67C",
+                padding: "2px 7px",
+                borderRadius: 99,
+                border: "1px solid rgba(47,182,124,.35)",
+                background: "rgba(47,182,124,.08)",
+              }}
+            >
+              <span style={{ width: 6, height: 6, borderRadius: "50%", background: "#2FB67C" }} />
+              {L("Respuesta automática", "Auto-reply")}
+            </span>
+          )}
           <span
             className="mono"
             style={{
@@ -1273,6 +1504,17 @@ export default function Chat({
     >
       {thread}
       {composer}
+      {convertMsg && (
+        <ConvertToTaskModal
+          message={convertMsg}
+          defaultProjectId={projectId || ""}
+          defaultAgent={defaultRecipient || ""}
+          onClose={() => setConvertMsg(null)}
+          onCreated={(task) => {
+            if (task && onOpenTask) onOpenTask(task);
+          }}
+        />
+      )}
     </div>
   );
 }

@@ -193,16 +193,187 @@ MCP_TOOLS: list[dict[str, Any]] = [
     {
         "name": "read_memory_node",
         "description": (
-            "Lee el contenido completo Markdown y metadatos de cualquier regla (business_rule), habilidad (capability) "
+            "Lee el contenido completo Markdown y metadatos de cualquier regla (business_rule), habilidad (capability), "
+            "guía/regla (doc:<ruta>), skill (skill:<id_o_nombre>), tarea (task:<código>), artefacto (artifact:<proyecto>/<archivo.md>) "
             "o nodo del Grafo Neuronal de Memoria, emitiendo trazabilidad SSE en vivo sobre ese nodo."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "node_id": {"type": "string", "description": "ID o canonical_key del nodo (ej. rule:global:02-commit-standard, cap:skill:postgresql), o task:<código> para leer una tarea anterior completa (ej. task:S2S-088)."},
+                "node_id": {"type": "string", "description": "ID o canonical_key del nodo (ej. rule:global:02-commit-standard, cap:skill:postgresql), doc:<ruta> (ej. doc:core-rules/02-commit-standard.md), skill:<id_o_nombre>, task:<código> o artifact:<proyecto>/<nombre.md>."},
                 "workspace_id": {"type": "string", "description": "Workspace opcional."},
             },
             "required": ["node_id"],
+        },
+    },
+    {
+        "name": "list_docs",
+        "description": (
+            "Lista las guías y reglas Markdown de Spec2Ship (globales en core-rules/, ORCHESTRATOR.md y por proyecto en projects/<id>/). "
+            "Devuelve su identificador doc:<ruta> y metadatos."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "scope": {"type": "string", "enum": ["global", "project", "skill"], "description": "Ámbito opcional: global, project o skill."},
+                "project_id": {"type": "string", "description": "ID del proyecto opcional."},
+                "query": {"type": "string", "default": "", "description": "Texto para filtrar por título, nombre o ruta."},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 50},
+            },
+        },
+    },
+    {
+        "name": "read_doc",
+        "description": (
+            "Lee el contenido Markdown completo de una guía o regla de Spec2Ship por su ruta relativa (ej. core-rules/02-commit-standard.md) sin acceso al disco local."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "Ruta relativa dentro de ~/.ai-orchestrator (ej. ORCHESTRATOR.md, core-rules/02-commit-standard.md)."},
+            },
+            "required": ["path"],
+        },
+    },
+    {
+        "name": "list_skills",
+        "description": (
+            "Lista las habilidades (skills) instaladas en Spec2Ship (globales, de proyecto o agentes) con su id, nombre, descripción y fuente."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "source": {"type": "string", "default": "", "description": "Prefijo de fuente opcional (ej. orchestrator, project, claude…)."},
+                "query": {"type": "string", "default": "", "description": "Texto para filtrar por nombre o descripción."},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 50},
+            },
+        },
+    },
+    {
+        "name": "read_skill",
+        "description": (
+            "Lee el contenido Markdown completo de SKILL.md y su frontmatter para una skill instalada en Spec2Ship (por id o nombre)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "skill_id": {"type": "string", "description": "ID exacto devuelto por list_skills o nombre/slug de la skill."},
+            },
+            "required": ["skill_id"],
+        },
+    },
+    {
+        "name": "list_artifacts",
+        "description": (
+            "Lista los artefactos Markdown guardados en Spec2Ship (planes, specs, ADRs, reportes QA, informes), "
+            "filtrables por proyecto, texto o tipo. Devuelve su identificador artifact:<proyecto>/<nombre.md>."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project_id": {"type": "string", "description": "ID del proyecto opcional (o 'general'). Si se omite, lista todos."},
+                "query": {"type": "string", "default": "", "description": "Texto para filtrar por título, archivo o etiquetas."},
+                "type": {"type": "string", "default": "", "description": "Tipo opcional (plan, spec, qa, informe, documento, release…)."},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 30},
+            },
+        },
+    },
+    {
+        "name": "read_artifact",
+        "description": (
+            "Lee el contenido Markdown completo y metadatos de un artefacto guardado en Spec2Ship sin necesidad de acceso al disco local."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project_id": {"type": "string", "description": "ID del proyecto (o 'general')."},
+                "name": {"type": "string", "description": "Nombre del archivo Markdown (ej. s2s_spec_mi-plan.md)."},
+            },
+            "required": ["project_id", "name"],
+        },
+    },
+    {
+        "name": "check_inbox",
+        "description": (
+            "Lee los mensajes pendientes del buzón de Spec2Ship para el agente actual (útil para agentes sin hook como Freebuff CLI, Cline, Roo Code o Zed)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "agent": {"type": "string", "description": "Nombre del agente (opcional; por defecto el de la cabecera X-Orch-Agent)."},
+                "unread_only": {"type": "boolean", "description": "Solo mensajes sin leer (default: true)."},
+                "project_id": {"type": "string", "description": "Filtrar opcionalmente por proyecto."},
+                "limit": {"type": "integer", "description": "Máximo de mensajes a devolver (default: 20)."},
+            },
+        },
+    },
+    {
+        "name": "reply_inbox",
+        "description": (
+            "Responde a un mensaje del usuario en el chat de Spec2Ship vinculándolo a su hilo/tarea y marcando el original como leído."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "message_id": {"type": "integer", "description": "ID del mensaje del usuario al que respondes."},
+                "body": {"type": "string", "description": "Texto limpio de la respuesta para mostrar en el chat."},
+                "agent": {"type": "string", "description": "Nombre del agente remitente (opcional; por defecto el de X-Orch-Agent)."},
+            },
+            "required": ["message_id", "body"],
+        },
+    },
+    {
+        "name": "read_linked_issue",
+        "description": (
+            "Herramienta MCP de solo lectura (S2S-102): lee la issue/MR externa vinculada a una tarea "
+            "(Jira, Linear, GitLab, Bitbucket) devolviendo título, estado y últimos comentarios."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "task": {"type": "string", "description": "Código de la tarea (ej. S2S-102) o su id numérico."},
+                "provider": {"type": "string", "description": "Proveedor opcional (jira, linear, gitlab, bitbucket)."},
+                "project_id": {"type": "string", "description": "Proyecto opcional."},
+            },
+            "required": ["task"],
+        },
+    },
+    {
+        "name": "search_project_issues",
+        "description": (
+            "Herramienta MCP de solo lectura (S2S-102): busca issues del proyecto en el proveedor configurado "
+            "(Jira, Linear, GitLab), respetando los permisos del agente."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project_id": {"type": "string", "description": "ID del proyecto."},
+                "provider": {"type": "string", "description": "Proveedor (jira, linear, gitlab)."},
+                "query": {"type": "string", "default": "", "description": "Texto o JQL de búsqueda."},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 25, "default": 10},
+            },
+            "required": ["project_id", "provider"],
+        },
+    },
+    {
+        "name": "request_external_write",
+        "description": (
+            "Solicita una escritura externa en un conector (Jira, Linear, GitLab, Slack). Nunca escribe directamente: "
+            "queda pendiente de confirmación manual en el panel de Spec2Ship (S2S-102 · CA-04)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project_id": {"type": "string", "description": "ID del proyecto."},
+                "provider": {"type": "string", "description": "Proveedor (jira, linear, gitlab, slack, basecamp)."},
+                "action": {"type": "string", "default": "publish", "description": "Acción: publish o update_status."},
+                "title": {"type": "string", "default": ""},
+                "body": {"type": "string", "default": ""},
+                "external_id": {"type": "string", "default": ""},
+                "target_status": {"type": "string", "default": ""},
+                "target": {"type": "string", "default": ""},
+            },
+            "required": ["project_id", "provider"],
         },
     },
 ]
@@ -683,6 +854,263 @@ def plan_missing_api_endpoints(
     return {"project_id": project_id, "results": results}
 
 
+def list_artifacts_tool(
+    project_id: str | None = None,
+    query: str = "",
+    type: str = "",
+    limit: int = 30,
+) -> dict[str, Any]:
+    """Herramienta MCP de solo lectura: lista artefactos Markdown guardados en Spec2Ship."""
+    from app.modules.artifacts import service as artifacts_service
+
+    items = artifacts_service.list_artifacts(
+        project_id=project_id or None,
+        q=query or None,
+        type=type or None,
+    )
+    cap = max(1, min(100, int(limit or 30)))
+    sliced = [
+        {
+            "id": f"artifact:{m['project_id']}/{m['name']}",
+            "project_id": m["project_id"],
+            "name": m["name"],
+            "title": m["title"],
+            "type": m["type"],
+            "tags": m.get("tags") or [],
+            "author": m.get("author") or "",
+            "updated": m.get("updated") or "",
+            "words": m.get("words") or 0,
+            "task": m.get("task") or "",
+        }
+        for m in items[:cap]
+    ]
+    publish_agent_activity({
+        "action": "list_artifacts",
+        "project_id": project_id or "all",
+        "query": query,
+        "count": len(sliced),
+    })
+    return {"total": len(items), "items": sliced}
+
+
+def read_artifact_tool(
+    project_id: str,
+    name: str,
+) -> dict[str, Any]:
+    """Herramienta MCP de solo lectura: lee contenido Markdown y metadatos de un artefacto."""
+    from app.modules.artifacts import service as artifacts_service
+
+    art = artifacts_service.read_artifact(project_id, name)
+    art_id = f"artifact:{art['project_id']}/{art['name']}"
+    publish_agent_activity({
+        "action": "read_artifact",
+        "project_id": art["project_id"],
+        "node_id": art_id,
+        "node_ids": [f"project:{art['project_id']}"],
+    })
+    return {
+        "id": art_id,
+        "project_id": art["project_id"],
+        "name": art["name"],
+        "title": art["title"],
+        "type": art["type"],
+        "tags": art.get("tags") or [],
+        "author": art.get("author") or "",
+        "created": art.get("created") or "",
+        "updated": art.get("updated") or "",
+        "words": art.get("words") or 0,
+        "task": art.get("task") or "",
+        "path": art.get("path") or "",
+        "content": art.get("content") or "",
+    }
+
+
+def check_inbox_tool(
+    agent: str | None = None,
+    unread_only: bool = True,
+    project_id: str | None = None,
+    limit: int = 20,
+) -> dict[str, Any]:
+    """Herramienta MCP: consulta los mensajes del buzón de Spec2Ship para el agente actual."""
+    from app.core import events as core_events
+    from app.modules.agents import service as agents_service
+
+    raw_ag = (agent or core_events.calling_agent() or "").strip()
+    ag = agents_service._canonical_agent_name(raw_ag) or raw_ag
+    if not ag:
+        raise ValueError("Indica el parámetro `agent` o la cabecera `X-Orch-Agent`")
+    msgs = agents_service.inbox(
+        agent=ag,
+        unread=bool(unread_only),
+        project_id=project_id or None,
+        limit=max(1, min(int(limit or 20), 100)),
+    )
+    publish_agent_activity({
+        "action": "check_inbox",
+        "project_id": project_id or "",
+        "count": len(msgs),
+    })
+    return {"agent": ag, "count": len(msgs), "messages": msgs}
+
+
+def reply_inbox_tool(
+    message_id: int,
+    body: str,
+    agent: str | None = None,
+) -> dict[str, Any]:
+    """Herramienta MCP: responde a un mensaje del usuario en el chat de Spec2Ship."""
+    from app.core import events as core_events
+    from app.modules.agents import runner as agent_runner
+    from app.modules.agents import service as agents_service
+
+    text = (body or "").strip()
+    if not text:
+        raise ValueError("El cuerpo de la respuesta no puede estar vacío")
+    raw_ag = (agent or core_events.calling_agent() or "").strip()
+    ag = agents_service._canonical_agent_name(raw_ag) or raw_ag or "Spec2Ship"
+
+    agents_service.mark_read(agents_service.ReadIn(reader=ag, ids=[int(message_id)]))
+    created = agents_service.post_message(
+        agents_service.MessageIn(
+            body=text,
+            sender=ag,
+            recipient=agents_service.USER,
+            reply_to=int(message_id),
+            kind="answer",
+        )
+    )
+    agent_runner.notify_reply_received(int(message_id))
+    publish_agent_activity({
+        "action": "reply_inbox",
+        "project_id": created.get("project_id") or "",
+        "message_id": created.get("id"),
+    })
+    return {"replied": True, "message": created}
+
+
+def list_docs_tool(
+    scope: str | None = None,
+    project_id: str | None = None,
+    query: str = "",
+    limit: int = 50,
+) -> dict[str, Any]:
+    """Herramienta MCP de solo lectura: lista guías y reglas Markdown de Spec2Ship."""
+    from app.modules.rules import docs_router
+
+    items = docs_router.list_docs(
+        scope=scope or None,
+        project_id=project_id or None,
+        include_skills=(scope == "skill"),
+    )
+    ql = (query or "").strip().lower()
+    if ql:
+        items = [
+            m for m in items
+            if ql in f"{m.get('title', '')} {m.get('name', '')} {m.get('path', '')}".lower()
+        ]
+    cap = max(1, min(100, int(limit or 50)))
+    sliced = [
+        {
+            "id": f"doc:{m['path']}",
+            "path": m["path"],
+            "name": m["name"],
+            "title": m["title"],
+            "scope": m["scope"],
+            "project_id": m.get("project_id") or "",
+            "modified_at": m.get("modified_at") or "",
+        }
+        for m in items[:cap]
+    ]
+    publish_agent_activity({
+        "action": "list_docs",
+        "project_id": project_id or "all",
+        "query": query,
+        "count": len(sliced),
+    })
+    return {"total": len(items), "items": sliced}
+
+
+def read_doc_tool(path: str) -> dict[str, Any]:
+    """Herramienta MCP de solo lectura: lee una guía o regla Markdown por su ruta relativa."""
+    from app.modules.rules import docs_router
+
+    doc = docs_router.read_doc(path)
+    return {
+        "id": f"doc:{doc['path']}",
+        "path": doc["path"],
+        "name": doc["name"],
+        "title": doc["title"],
+        "scope": doc["scope"],
+        "project_id": doc.get("project_id") or "",
+        "modified_at": doc.get("modified_at") or "",
+        "content": doc.get("content") or "",
+    }
+
+
+def list_skills_tool(
+    source: str = "",
+    query: str = "",
+    limit: int = 50,
+) -> dict[str, Any]:
+    """Herramienta MCP de solo lectura: lista skills instaladas en Spec2Ship."""
+    from app.modules.rules import skills_service
+
+    items = skills_service.list_skills(source=source or None, q=query or None)
+    cap = max(1, min(100, int(limit or 50)))
+    sliced = [
+        {
+            "id": f"skill:{s['id']}",
+            "skill_id": s["id"],
+            "name": s["name"],
+            "description": s.get("description") or "",
+            "source": s.get("source") or "",
+            "project_id": s.get("project_id") or "",
+        }
+        for s in items[:cap]
+    ]
+    publish_agent_activity({
+        "action": "list_skills",
+        "project_id": "all",
+        "query": query,
+        "count": len(sliced),
+    })
+    return {"total": len(items), "items": sliced}
+
+
+def read_skill_tool(skill_id: str) -> dict[str, Any]:
+    """Herramienta MCP de solo lectura: lee SKILL.md y frontmatter por id exacto o nombre/slug."""
+    from pathlib import Path as _Path
+    from app.modules.rules import skills_service
+
+    ref = (skill_id or "").strip()
+    if ref.startswith("skill:"):
+        ref = ref.split(":", 1)[1].strip()
+    try:
+        detail = skills_service.skill_detail(ref)
+    except HTTPException:
+        ref_low = ref.lower()
+        match = next(
+            (
+                s for s in skills_service.list_skills()
+                if s["name"].lower() == ref_low or _Path(s["path"]).name.lower() == ref_low
+            ),
+            None,
+        )
+        if not match:
+            raise HTTPException(404, f"Skill '{skill_id}' no encontrada")
+        detail = skills_service.skill_detail(match["id"])
+    return {
+        "id": f"skill:{detail['id']}",
+        "skill_id": detail["id"],
+        "name": detail["name"],
+        "description": detail.get("description") or "",
+        "source": detail.get("source") or "",
+        "project_id": detail.get("project_id") or "",
+        "frontmatter": detail.get("frontmatter") or {},
+        "content": detail.get("content") or "",
+    }
+
+
 def read_memory_node(
     node_id: str,
     workspace_id: str | None = None,
@@ -692,6 +1120,62 @@ def read_memory_node(
     from app.core import config as core_config
 
     ws = workspace_id or current_workspace_id()
+    if node_id.startswith("doc:"):
+        doc = read_doc_tool(node_id.split(":", 1)[1].strip())
+        return {
+            "id": doc["id"],
+            "canonical_key": doc["id"],
+            "workspace_id": ws,
+            "node_kind": "business_rule",
+            "project_id": doc.get("project_id") or "",
+            "label": doc["title"],
+            "description": f"[{doc['scope']}] {doc['path']}",
+            "tags": [doc["scope"]],
+            "mandatory": False,
+            "path": doc["path"],
+            "content": doc["content"],
+            "connected_projects": [doc["project_id"]] if doc.get("project_id") else [],
+            "edges": [],
+        }
+    if node_id.startswith("skill:"):
+        sk = read_skill_tool(node_id.split(":", 1)[1].strip())
+        return {
+            "id": sk["id"],
+            "canonical_key": sk["id"],
+            "workspace_id": ws,
+            "node_kind": "capability",
+            "project_id": sk.get("project_id") or "",
+            "label": sk["name"],
+            "description": sk.get("description") or "",
+            "tags": [sk.get("source") or "skill"],
+            "mandatory": False,
+            "path": "",
+            "content": sk["content"],
+            "connected_projects": [sk["project_id"]] if sk.get("project_id") else [],
+            "edges": [],
+        }
+    if node_id.startswith("artifact:"):
+        raw_ref = node_id.split(":", 1)[1].strip()
+        if "/" in raw_ref:
+            pid, fname = raw_ref.split("/", 1)
+        else:
+            pid, fname = "general", raw_ref
+        art = read_artifact_tool(project_id=pid, name=fname)
+        return {
+            "id": f"artifact:{art['project_id']}/{art['name']}",
+            "canonical_key": f"artifact:{art['project_id']}/{art['name']}",
+            "workspace_id": ws,
+            "node_kind": "artifact",
+            "project_id": art["project_id"],
+            "label": art["title"],
+            "description": f"[{art.get('type') or 'documento'}] {art['name']}",
+            "tags": art.get("tags") or [],
+            "mandatory": False,
+            "path": art.get("path") or "",
+            "content": art.get("content") or "",
+            "connected_projects": [art["project_id"]] if art.get("project_id") else [],
+            "edges": [],
+        }
     if node_id.startswith("task:"):  # S2S-088: las líneas de memoria de tareas remiten a la tarea completa
         from app.modules.memory_graph.task_memory import task_summary
 
@@ -762,6 +1246,91 @@ def read_memory_node(
         "connected_projects": connected_projects,
         "edges": edges[:40],
         "meta": clean_meta,
+    }
+
+
+def read_linked_issue(task: str, provider: str = "", project_id: str | None = None) -> dict[str, Any]:
+    """S2S-102 · CA-01 / CA-03: lee la issue/MR vinculada a una tarea respetando permisos del agente."""
+    from app.core import events as _events
+    from app.modules.integrations import connector_access, outbound, providers as _providers
+    from app.modules.memory_graph.task_context import _load_task
+
+    with repository.session() as conn:
+        t = _load_task(conn, task, project_id)
+    pid = t["project_id"]
+    links = outbound.list_links(t["id"])
+    want = (provider or "").strip().lower()
+    if want:
+        links = [lk for lk in links if lk["provider"] == want]
+    if not links:
+        raise ValueError(f"La tarea «{t.get('code') or t['id']}» no tiene ninguna issue externa vinculada")
+    link = links[0]
+    agent = _events.calling_agent()
+    ok, reason = connector_access.is_connector_allowed(pid, link["provider"], agent)
+    if not ok:
+        raise PermissionError(reason)
+    issue = _providers.read_issue(link["provider"], link["external_id"])
+    return {
+        "task": t.get("code") or f"#{t['id']}",
+        "project_id": pid,
+        **issue,
+    }
+
+
+def search_project_issues(project_id: str, provider: str, query: str = "", limit: int = 10) -> dict[str, Any]:
+    """S2S-102 · CA-01 / CA-03: busca issues del proyecto en el proveedor respetando permisos del agente."""
+    from app.core import events as _events
+    from app.modules.integrations import connector_access, providers as _providers
+
+    prov = (provider or "").strip().lower()
+    agent = _events.calling_agent()
+    ok, reason = connector_access.is_connector_allowed(project_id, prov, agent)
+    if not ok:
+        raise PermissionError(reason)
+    items = _providers.search_issues(prov, query=query, limit=limit)
+    return {
+        "project_id": project_id,
+        "provider": prov,
+        "query": query,
+        "count": len(items),
+        "items": items,
+    }
+
+
+def request_external_write_tool(
+    *,
+    project_id: str,
+    provider: str,
+    action: str = "publish",
+    title: str = "",
+    body: str = "",
+    external_id: str = "",
+    target_status: str = "",
+    target: str = "",
+) -> dict[str, Any]:
+    """S2S-102 · CA-04: las escrituras externas desde el agente quedan pendientes de confirmación en el panel."""
+    from app.core import events as _events
+    from app.modules.integrations import connector_access
+
+    rec = connector_access.request_external_write(
+        project_id=project_id,
+        provider=provider,
+        action=action,
+        agent=_events.calling_agent() or "mcp",
+        payload={
+            "title": title,
+            "body": body,
+            "external_id": external_id,
+            "target_status": target_status,
+            "target": target,
+        },
+    )
+    return {
+        "status": "pending_confirmation",
+        "write_id": rec["id"],
+        "provider": rec["provider"],
+        "action": rec["action"],
+        "message": "Escritura externa registrada; pendiente de confirmación en el panel de Spec2Ship.",
     }
 
 
@@ -844,11 +1413,78 @@ def _dispatch_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
             node_id=str(arguments["node_id"]),
             workspace_id=arguments.get("workspace_id"),
         )
+    if name == "list_artifacts":
+        return list_artifacts_tool(
+            project_id=arguments.get("project_id") or None,
+            query=str(arguments.get("query") or ""),
+            type=str(arguments.get("type") or ""),
+            limit=int(arguments.get("limit", 30)),
+        )
+    if name == "read_artifact":
+        return read_artifact_tool(
+            project_id=str(arguments["project_id"]),
+            name=str(arguments["name"]),
+        )
+    if name == "check_inbox":
+        return check_inbox_tool(
+            agent=arguments.get("agent") or None,
+            unread_only=bool(arguments.get("unread_only", True)),
+            project_id=arguments.get("project_id") or None,
+            limit=int(arguments.get("limit", 20)),
+        )
+    if name == "reply_inbox":
+        return reply_inbox_tool(
+            message_id=int(arguments["message_id"]),
+            body=str(arguments["body"]),
+            agent=arguments.get("agent") or None,
+        )
+    if name == "list_docs":
+        return list_docs_tool(
+            scope=arguments.get("scope") or None,
+            project_id=arguments.get("project_id") or None,
+            query=str(arguments.get("query") or ""),
+            limit=int(arguments.get("limit", 50)),
+        )
+    if name == "read_doc":
+        return read_doc_tool(path=str(arguments["path"]))
+    if name == "list_skills":
+        return list_skills_tool(
+            source=str(arguments.get("source") or ""),
+            query=str(arguments.get("query") or ""),
+            limit=int(arguments.get("limit", 50)),
+        )
+    if name == "read_skill":
+        return read_skill_tool(skill_id=str(arguments["skill_id"]))
+    if name == "read_linked_issue":
+        return read_linked_issue(
+            task=str(arguments["task"]),
+            provider=str(arguments.get("provider") or ""),
+            project_id=arguments.get("project_id"),
+        )
+    if name == "search_project_issues":
+        return search_project_issues(
+            project_id=str(arguments["project_id"]),
+            provider=str(arguments["provider"]),
+            query=str(arguments.get("query") or ""),
+            limit=int(arguments.get("limit", 10)),
+        )
+    if name == "request_external_write":
+        return request_external_write_tool(
+            project_id=str(arguments["project_id"]),
+            provider=str(arguments["provider"]),
+            action=str(arguments.get("action") or "publish"),
+            title=str(arguments.get("title") or ""),
+            body=str(arguments.get("body") or ""),
+            external_id=str(arguments.get("external_id") or ""),
+            target_status=str(arguments.get("target_status") or ""),
+            target=str(arguments.get("target") or ""),
+        )
     raise ValueError(f"Herramienta MCP desconocida: {name}")
 
 
-def handle_mcp_jsonrpc(payload: dict[str, Any]) -> dict[str, Any]:
+def handle_mcp_jsonrpc(payload: dict[str, Any], *, audit_stdio: bool = False) -> dict[str, Any]:
     """Despacha mensajes JSON-RPC 2.0 del protocolo MCP (initialize, tools/list, tools/call)."""
+    import time as _time
     req_id = payload.get("id")
     method = str(payload.get("method") or "")
     params = payload.get("params") if isinstance(payload.get("params"), dict) else {}
@@ -870,6 +1506,9 @@ def handle_mcp_jsonrpc(payload: dict[str, Any]) -> dict[str, Any]:
     if method == "tools/call":
         tname = str(params.get("name") or "")
         targs = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
+        t0 = _time.monotonic()
+        ok_call = True
+        status_code = 200
         try:
             data = _dispatch_tool(tname, targs)
             return {
@@ -882,6 +1521,8 @@ def handle_mcp_jsonrpc(payload: dict[str, Any]) -> dict[str, Any]:
                 },
             }
         except HTTPException as exc:
+            ok_call = False
+            status_code = exc.status_code
             return {
                 "jsonrpc": "2.0",
                 "id": req_id,
@@ -891,11 +1532,34 @@ def handle_mcp_jsonrpc(payload: dict[str, Any]) -> dict[str, Any]:
                 },
             }
         except Exception as exc:  # noqa: BLE001
+            ok_call = False
+            status_code = 400
             return {
                 "jsonrpc": "2.0",
                 "id": req_id,
                 "error": {"code": -32602, "message": str(exc)},
             }
+        finally:
+            if audit_stdio:
+                from app.core.events import calling_agent
+                from app.modules.audit import service as audit_service
+                is_write = tname in ("sync_api_contracts", "plan_missing_api_endpoints", "request_external_write")
+                pid = str(targs.get("project_id") or "")
+                raw_task = str(targs.get("task") or "").strip().lstrip("#")
+                tid = int(raw_task) if raw_task.isdigit() else None
+                audit_service.record_access(
+                    agent=calling_agent() or "mcp",
+                    client="mcp-stdio",
+                    action=f"{'write' if is_write else 'read'}:mcp:{tname}",
+                    method="MCP",
+                    path=f"mcp://{tname}",
+                    status=status_code,
+                    ok=ok_call,
+                    duration_ms=int((_time.monotonic() - t0) * 1000),
+                    project_id=pid,
+                    task_id=tid,
+                    summary=f"MCP {tname}" + (f" ({pid})" if pid else ""),
+                )
 
     return {
         "jsonrpc": "2.0",
@@ -944,7 +1608,7 @@ def run_stdio() -> None:
         except json.JSONDecodeError:
             resp = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}
         else:
-            resp = handle_mcp_jsonrpc(msg)
+            resp = handle_mcp_jsonrpc(msg, audit_stdio=True)
         sys.stdout.write(json.dumps(resp, ensure_ascii=False) + "\n")
         sys.stdout.flush()
 

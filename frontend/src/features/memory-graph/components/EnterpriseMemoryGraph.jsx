@@ -14,7 +14,7 @@ import {
   nodeKindLabel,
   nodeKindOf,
 } from '@/features/memory-graph/utils/kinds'
-import { resolveActiveTrafficLinkIds } from '@/features/memory-graph/utils/activeTraffic'
+import { resolveActiveTrafficLinkIds, resolveActiveTrafficNodeIds } from '@/features/memory-graph/utils/activeTraffic'
 
 const LINK_PARTICLE_COLORS = {
   EXPOSES: '#2FB67C',
@@ -181,6 +181,7 @@ export function EnterpriseMemoryGraph({
   const rightOpenRef = useRef(rightOpen)
   rightOpenRef.current = rightOpen
   const activeTrafficRef = useRef(new Map())
+  const activeNodesRef = useRef(new Map())
   const didAutoFitRef = useRef(false)
   const lastBgClickRef = useRef(0)
   const focusCacheRef = useRef({ key: null, sets: null })
@@ -253,7 +254,8 @@ export function EnterpriseMemoryGraph({
   useEffect(() => {
     const unsub = subscribe((msg) => {
       const hitIds = resolveActiveTrafficLinkIds(msg, topo?.links ?? [])
-      if (!hitIds.length) return
+      const hitNodes = resolveActiveTrafficNodeIds(msg)
+      if (!hitIds.length && !hitNodes.length) return
       const start = performance.now()
       const end = start + 3600
       const map = activeTrafficRef.current
@@ -261,6 +263,11 @@ export function EnterpriseMemoryGraph({
         if (b.end <= start) map.delete(id)
       }
       hitIds.forEach((id) => map.set(id, { start, end }))
+      const nmap = activeNodesRef.current
+      for (const [id, b] of nmap.entries()) {
+        if (b.end <= start) nmap.delete(id)
+      }
+      hitNodes.forEach((id) => nmap.set(id, { start, end }))
     })
     return unsub
   }, [subscribe, topo?.links])
@@ -749,6 +756,19 @@ export function EnterpriseMemoryGraph({
       ctx.strokeStyle = `rgba(${rgb}, ${(1 - pulse) * 0.8})`
       ctx.lineWidth = 1.4 / Math.max(0.7, globalScale * 0.55)
       ctx.stroke()
+    }
+
+    const nodeBurst = activeNodesRef.current.get(node.id)
+    if (nodeBurst && nodeBurst.end > now) {
+      const nFade = Math.min(1, (nodeBurst.end - now) / 900)
+      const nPulse = ((now - nodeBurst.start) % 1200) / 1200
+      ctx.beginPath()
+      ctx.arc(x, y, r + 2 + nPulse * 14, 0, Math.PI * 2)
+      ctx.strokeStyle = `rgba(56, 189, 248, ${(1 - nPulse) * 0.9 * nFade})`
+      ctx.lineWidth = 1.6 / Math.max(0.7, globalScale * 0.55)
+      ctx.stroke()
+    } else if (nodeBurst) {
+      activeNodesRef.current.delete(node.id)
     }
 
     // Núcleo (para proyectos: imagen/isotipo recortado en círculo con aro luminoso)

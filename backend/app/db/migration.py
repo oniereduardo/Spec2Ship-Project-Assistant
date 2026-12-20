@@ -20,7 +20,7 @@ from typing import Any
 
 from sqlalchemy import text
 
-from app.db.upgrade import _paths, initial_complexity
+from app.db.upgrade import _paths, backfill_logical_projects, compute_repo_key, initial_complexity
 from app.modules.agents.assignment import infer_role
 from app.core.config import DEFAULT_METHODOLOGY_KEY, DEFAULT_USER_ID, DEFAULT_VISIBILITY, DEFAULT_WORKSPACE_ID
 from app.db.helpers import JSON_COLUMNS, JSON_LIST_COLUMNS, now
@@ -102,9 +102,19 @@ def _extract_non_secret_settings(config_path: Path | None) -> dict[str, Any]:
 
 def _validate_referential_integrity(data: dict[str, list[dict[str, Any]]]) -> list[str]:
     errors: list[str] = []
+    logical_ids = {lp["id"] for lp in data.get("logical_projects", []) if lp.get("id")}
     project_ids = {p["id"] for p in data.get("projects", []) if p.get("id")}
     task_ids = {t["id"] for t in data.get("tasks", []) if t.get("id") is not None}
     node_ids = {n["id"] for n in data.get("graph_nodes", []) if n.get("id")}
+
+    for p in data.get("projects", []):
+        lpid = p.get("logical_project_id")
+        if lpid is not None and lpid != "" and lpid not in logical_ids:
+            errors.append(f"projects.id={p.get('id')}: logical_project_id '{lpid}' inexistente")
+
+    for pm in data.get("project_members", []):
+        if pm.get("project_id") not in project_ids:
+            errors.append(f"project_members.id={pm.get('id')}: project_id '{pm.get('project_id')}' inexistente")
 
     for t in data.get("tasks", []):
         if t.get("project_id") not in project_ids:
@@ -152,7 +162,9 @@ def migrate_sqlite_to_postgres(
     report.non_secret_settings_keys = sorted(non_secret.keys())
 
     tables = (
+        "logical_projects",
         "projects",
+        "project_members",
         "tasks",
         "task_deps",
         "task_logs",
@@ -196,14 +208,43 @@ def migrate_sqlite_to_postgres(
             {"id": DEFAULT_USER_ID, "name": "Usuario local", "email": "", "ts": ts},
         )
 
-        # 2. Projects (+ defaults workspace_id, visibility, methodology_key, methodology_config)
+        # 1b. Logical projects (antes que projects por FK logical_project_id)
+        for lp in data["logical_projects"]:
+            conn.execute(
+                text(
+                    "INSERT INTO logical_projects(id, workspace_id, name, project_type, layers, methodology_key, "
+                    "methodology_config, domain_context, color, created_by, created_at, updated_at) "
+                    "VALUES (:id, :workspace_id, :name, :project_type, CAST(:layers AS JSONB), :methodology_key, "
+                    "CAST(:methodology_config AS JSONB), :domain_context, :color, :created_by, :created_at, :updated_at) "
+                    "ON CONFLICT (id) DO NOTHING"
+                ),
+                {
+                    "id": lp["id"],
+                    "workspace_id": lp.get("workspace_id") or DEFAULT_WORKSPACE_ID,
+                    "name": lp["name"],
+                    "project_type": lp.get("project_type") or "other",
+                    "layers": _json_val("layers", lp.get("layers")),
+                    "methodology_key": lp.get("methodology_key") or DEFAULT_METHODOLOGY_KEY,
+                    "methodology_config": _json_val("methodology_config", lp.get("methodology_config")),
+                    "domain_context": lp.get("domain_context") or "",
+                    "color": lp.get("color") or "",
+                    "created_by": lp.get("created_by") or DEFAULT_USER_ID,
+                    "created_at": lp.get("created_at") or ts,
+                    "updated_at": lp.get("updated_at") or ts,
+                },
+            )
+
+        # 2. Projects (+ defaults workspace_id, visibility, methodology_key, methodology_config, logical_project_id, layer_kind, repo_key, linked_by)
         for p in data["projects"]:
+            lpid = p.get("logical_project_id") or None
             conn.execute(
                 text(
                     "INSERT INTO projects(id, workspace_id, visibility, name, path, description, stack, color, "
-                    "analyzer, repo_connection, methodology_key, methodology_config, created_at, updated_at) "
+                    "analyzer, repo_connection, methodology_key, methodology_config, "
+                    "logical_project_id, layer_kind, repo_key, linked_by, created_at, updated_at) "
                     "VALUES (:id, :workspace_id, :visibility, :name, :path, :description, :stack, :color, "
-                    ":analyzer, :repo_connection, :methodology_key, CAST(:methodology_config AS JSONB), :created_at, :updated_at) "
+                    ":analyzer, :repo_connection, :methodology_key, CAST(:methodology_config AS JSONB), "
+                    ":logical_project_id, :layer_kind, :repo_key, :linked_by, :created_at, :updated_at) "
                     "ON CONFLICT (id) DO NOTHING"
                 ),
                 {
@@ -219,8 +260,40 @@ def migrate_sqlite_to_postgres(
                     "repo_connection": p.get("repo_connection") or "",
                     "methodology_key": p.get("methodology_key") or DEFAULT_METHODOLOGY_KEY,
                     "methodology_config": _json_val("methodology_config", p.get("methodology_config")),
+                    "logical_project_id": lpid,
+                    "layer_kind": p.get("layer_kind") or "",
+                    "repo_key": p.get("repo_key") or compute_repo_key(p.get("path")),
+                    "linked_by": p.get("linked_by") or DEFAULT_USER_ID,
                     "created_at": p.get("created_at") or ts,
                     "updated_at": p.get("updated_at") or ts,
+                },
+            )
+
+        # 2b. Project members (evita pérdida de membresías al migrar a PostgreSQL)
+        for pm in data["project_members"]:
+            uid = pm.get("user_id") or DEFAULT_USER_ID
+            conn.execute(
+                text(
+                    "INSERT INTO users(id, name, email, created_at, updated_at) "
+                    "VALUES (:id, :name, '', :ts, :ts) ON CONFLICT (id) DO NOTHING"
+                ),
+                {"id": uid, "name": uid, "ts": ts},
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO project_members(id, workspace_id, project_id, user_id, role, role_preferences, created_at, updated_at) "
+                    "VALUES (:id, :workspace_id, :project_id, :user_id, :role, CAST(:role_preferences AS JSONB), :created_at, :updated_at) "
+                    "ON CONFLICT (id) DO NOTHING"
+                ),
+                {
+                    "id": pm["id"],
+                    "workspace_id": pm.get("workspace_id") or DEFAULT_WORKSPACE_ID,
+                    "project_id": pm["project_id"],
+                    "user_id": uid,
+                    "role": pm.get("role") or "architect",
+                    "role_preferences": _json_val("role_preferences", pm.get("role_preferences")),
+                    "created_at": pm.get("created_at") or ts,
+                    "updated_at": pm.get("updated_at") or ts,
                 },
             )
 
@@ -493,6 +566,9 @@ def migrate_sqlite_to_postgres(
                     "updated_at": ge.get("updated_at") or ts,
                 },
             )
+
+        # 12b. Backfill 1 a 1 para repos antiguos que llegaron desde SQLite sin logical_project_id
+        backfill_logical_projects(conn)
 
         # 13. Restaurar secuencias >= MAX(id) en PostgreSQL (CA-04)
         for tbl in SERIAL_TABLES:

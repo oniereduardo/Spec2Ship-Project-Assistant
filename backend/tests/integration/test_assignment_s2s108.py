@@ -288,3 +288,63 @@ def test_ca10_role_change_assigns_pending_tasks_the_new_role_covers(client, team
     assert (agent_of(auto), agent_of(loose)) == (docs2, docs2)
     client.put(f"/api/agents/config/{docs2}", json={"roles": ["developer"]})  # nadie más con docs: se quedan con docs2
     assert agent_of(auto) == docs2
+
+
+def test_disabled_agent_falls_back_to_any_enabled_agent_regardless_of_role(client, team):
+    """Al deshabilitar un agente, si ningún habilitado tiene el rol (aunque esté inactivo), se asigna al disponible."""
+    ops = team("Ops-108", ["devops"], active=True)
+    sleepy = team("SleepyOther-108", ["designer"], active=False)
+    t = _task(client, "Pipeline de despliegue", required_role="devops", agent=ops, status="in_progress")
+
+    r = client.patch(f"/api/agents/{ops}", json={"enabled": False})
+    assert r.status_code == 200
+    assert t["id"] in [m["id"] for m in r.json()["reassigned"]]
+    after = client.get(f"/api/tasks/{t['id']}").json()
+    assert after["agent"] == sleepy
+    assert any(lg["kind"] == "handoff" and lg["data"]["to"] == sleepy for lg in after["logs"])
+
+
+def test_disabled_tasks_stay_until_an_agent_is_reenabled_then_reassign(client, team):
+    """Si no hay ningún agente habilitado, las tareas se quedan como están; al habilitar uno, pasan a él."""
+    a1 = team("SoloA-108", ["devops"], active=True)
+    a2 = team("SoloB-108", ["designer"], active=False, disabled=True)
+    t = _task(client, "Script de despliegue", required_role="devops", agent=a1, status="in_progress")
+
+    # Se deshabilita el único agente disponible: no hay nadie más, la tarea se queda con a1
+    r_off = client.patch(f"/api/agents/{a1}", json={"enabled": False})
+    assert r_off.status_code == 200
+    assert r_off.json()["reassigned"] == []
+    assert client.get(f"/api/tasks/{t['id']}").json()["agent"] == a1
+
+    # Al habilitar a2 (aunque tenga otro rol y esté inactivo), recoge automáticamente la tarea de a1
+    r_on = client.patch(f"/api/agents/{a2}", json={"enabled": True})
+    assert r_on.status_code == 200
+    assert t["id"] in [m["id"] for m in r_on.json()["reassigned"]]
+    after = client.get(f"/api/tasks/{t['id']}").json()
+    assert after["agent"] == a2
+    assert any(lg["kind"] == "handoff" and lg["data"]["from"] == a1 and lg["data"]["to"] == a2 for lg in after["logs"])
+
+
+def test_reenabling_agent_with_matching_role_reclaims_fallback_tasks(client, team):
+    """Al reactivar un agente que cubre el rol, recupera las tareas que pasaron por respaldo a un agente sin ese rol."""
+    ops = team("OpsBack-108", ["devops"], active=True)
+    backup = team("Backup-108", ["designer"], active=True)
+    t_prog = _task(client, "Deploy prod", required_role="devops", agent=ops, status="in_progress")
+    t_test = _task(client, "Verificar CI", required_role="devops", agent=ops, status="testing")
+    t_manual = _task(client, "Manual en backup", required_role="devops", agent=backup, status="pending")
+
+    # 1. Al deshabilitar ops, sus tareas pasan a backup por respaldo
+    r_off = client.patch(f"/api/agents/{ops}", json={"enabled": False})
+    assert r_off.status_code == 200
+    assert client.get(f"/api/tasks/{t_prog['id']}").json()["agent"] == backup
+    assert client.get(f"/api/tasks/{t_test['id']}").json()["agent"] == backup
+
+    # 2. Al volver a habilitar ops, recupera las tareas de su rol que backup tenía como respaldo (no la manual)
+    r_on = client.patch(f"/api/agents/{ops}", json={"enabled": True})
+    assert r_on.status_code == 200
+    moved_ids = {m["id"] for m in r_on.json()["reassigned"]}
+    assert {t_prog["id"], t_test["id"]} <= moved_ids
+    assert t_manual["id"] not in moved_ids
+    assert client.get(f"/api/tasks/{t_prog['id']}").json()["agent"] == ops
+    assert client.get(f"/api/tasks/{t_test['id']}").json()["agent"] == ops
+    assert client.get(f"/api/tasks/{t_manual['id']}").json()["agent"] == backup

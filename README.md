@@ -38,8 +38,8 @@ Spec2Ship separa estrictamente el núcleo individual (**Community**) de la front
 ### Prerrequisitos verificados
 - **Sistema operativo:** **macOS** o **Linux** (soporte principal).
   - **Windows 10 22H2 / 11 (en pruebas):** instalación automática o manual, a elegir (ver abajo y [docs/windows-install.md](docs/windows-install.md)). PostgreSQL 16 nativo o en WSL2: [docs/windows-postgresql-wsl2.md](docs/windows-postgresql-wsl2.md).
-- **Git**, **Python 3.11 o superior** (con módulo `venv`) y **Node.js 18 o superior** (`npm`).
-- **PostgreSQL 16** en ejecución en `localhost:5432` (recomendado; si no está disponible o si defines `ORCH_USE_SQLITE=1`, el backend usa SQLite local en `$ORCH_ROOT/projects/orchestrator.db`).
+- **Git 2.29 o superior** (el repositorio usa SHA-256: un Git anterior no puede descargarlo), **Python 3.11 o superior** (con módulo `venv`) y **Node.js 18 o superior** (`npm`).
+- **PostgreSQL 16** en ejecución en `localhost:5432`, u otro puerto si ya tienes otro PostgreSQL en el 5432 (recomendado; si no está disponible o si defines `ORCH_USE_SQLITE=1`, el backend usa SQLite local en `$ORCH_ROOT/projects/orchestrator.db`).
 
 ### Opción A — Instalador automático
 
@@ -59,9 +59,35 @@ Comprueba Python, Node.js, Git, PostgreSQL y WSL 2 y te ofrece instalar con `win
 
 El instalador separa el código (`$ORCH_ROOT/app`, por defecto `~/.ai-orchestrator/app`) de tus datos (`$ORCH_ROOT`: configuración, reglas, habilidades, artefactos y respaldos), compila el panel web, añade `$ORCH_ROOT/bin` al `PATH`, arranca el backend en `http://127.0.0.1:8000` y abre el asistente de primer uso.
 
+En macOS y Linux, `install.sh` funciona así:
+
+- Pregunta primero por todo lo que falta y después lo instala con Homebrew, apt, dnf o pacman. Muestra una barra de progreso con el porcentaje, el tiempo que lleva y lo que suele tardar, también mientras instala las dependencias del backend y del panel.
+- La salida de cada paso queda en `$ORCH_ROOT/logs/install-<paso>.log`.
+- Si hace falta `sudo`, pide la contraseña una sola vez, al principio.
+- Siempre instala PostgreSQL 16 o superior y Git 2.29 o superior, aunque tu sistema traiga versiones anteriores. Antes de instalar te dice qué repositorio oficial va a añadir, y solo lo añade si aceptas:
+  - Ubuntu 22.04, Debian 12 y anteriores: el de postgresql.org (`apt.postgresql.org`).
+  - RHEL, Rocky y AlmaLinux: el de postgresql.org (`postgresql16-server`).
+  - Ubuntu con un Git antiguo (20.04): el PPA oficial `ppa:git-core/ppa`.
+  - Si postgresql.org ya no publica para tu versión del sistema (Ubuntu 20.04), te avisa y sigue con SQLite.
+- La pregunta de PostgreSQL viene marcada en «Sí», como en Windows.
+- Si eliges PostgreSQL, lo deja listo para Spec2Ship:
+  - Arranca el servicio. En Fedora, RHEL y Arch también inicializa el clúster.
+  - En Linux, crea tu usuario de PostgreSQL con una contraseña generada, guardada en `~/.pgpass`.
+  - Crea la base `spec2ship`.
+
 Opciones admitidas por `install.sh`:
-- Variables de entorno: `ORCH_ROOT=<carpeta>`, `ORCH_REPO=<url-git>`, `ORCH_PORT=<puerto>` (por defecto `8000`).
-- Argumentos CLI: `--branch <rama>` (por defecto `main`), `--no-start`, `--no-path`.
+- Variables de entorno: `ORCH_ROOT=<carpeta>`, `ORCH_REPO=<url-git>`, `ORCH_PORT=<puerto>` (por defecto `8000`), `ORCH_ASSUME_YES=1` (responde «Sí» a todo, para instalaciones desatendidas).
+- Argumentos CLI: `--branch <rama>` (por defecto `main`), `--no-start`, `--no-path`, `--configure-postgres` (solo prepara PostgreSQL; repara una instalación a medias sin reinstalar).
+
+¿Spec2Ship arrancó con SQLite teniendo PostgreSQL instalado? Ve a **Ajustes › Sistema › Base de datos** en el panel. Puedes escribir la contraseña de PostgreSQL o pulsar «Preparar el acceso»:
+
+- **macOS:** si PostgreSQL no es de Homebrew, te pedirá tu contraseña de administrador.
+- **Linux:** te pedirá permiso de administrador con el diálogo del sistema. Sin escritorio, te da el comando para la terminal.
+- **Windows:** el botón se llama «Restablecer la contraseña» y pide permiso con el aviso de Windows (UAC).
+
+Al reiniciar, Spec2Ship copia tus datos de SQLite a PostgreSQL. SQLite se conserva.
+
+**¿Ya tienes otro PostgreSQL en el puerto 5432?** (por ejemplo, un PostgreSQL 14 de otra aplicación). El instalador no lo toca: instala PostgreSQL 16 en el primer puerto libre entre 5433 y 5440 y te dice cuál. En Debian y Ubuntu usa el puerto que el sistema le da al clúster nuevo, y en Homebrew lo cambia en el `postgresql.conf` de `postgresql@16`. El puerto queda guardado en `config.json` (`"pg_port"`); el arranque, el panel y la desinstalación usan ese. Para forzar otro, define `ORCH_PG_PORT`.
 
 ### Opción B — Clonado manual, PostgreSQL 16 y migraciones Alembic (macOS y Linux)
 

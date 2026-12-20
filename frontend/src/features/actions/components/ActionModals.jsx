@@ -4,6 +4,7 @@ import { useToast } from '@/core/live'
 import { useT } from '@/core/i18n'
 import { useShake } from '@/shared/utils/motion'
 import Icon, { PlayIcon } from '@/shared/components/Icons'
+import PathBrowseButton from '@/shared/components/PathBrowseButton'
 import { Btn, Field, Modal, Seg, inputStyle } from '@/shared/components/Form'
 import { Switch } from '@/shared/components/Shared'
 import InfoNote from '@/shared/components/InfoNote'
@@ -269,7 +270,17 @@ export function CustomActionModal({ action, projects, onClose, onSaved }) {
           </Field>
           {cwd === 'project' && (
             <Field label={L('Subcarpeta', 'Subfolder')} hint={L('opcional (ej. frontend)', 'optional (e.g. frontend)')} error={err.subdir}>
-              <input className="mono" value={subdir} onChange={(e) => setSubdir(e.target.value)} placeholder="frontend" style={inputStyle} />
+              <div style={{ display: 'flex', gap: 6 }}>
+                <input className="mono" value={subdir} onChange={(e) => setSubdir(e.target.value)} placeholder="frontend" style={{ ...inputStyle, flex: 1 }} />
+                <PathBrowseButton
+                  mode="dir"
+                  value={subdir}
+                  projectId={projMode === 'fixed' ? projectId : ''}
+                  relativeToProject={projMode === 'fixed'}
+                  onSelect={(selected) => setSubdir(selected)}
+                  title={L('Selecciona la subcarpeta de trabajo', 'Select working subfolder')}
+                />
+              </div>
             </Field>
           )}
           <Field label={L('Tiempo límite (s)', 'Timeout (s)')} error={err.timeout}>

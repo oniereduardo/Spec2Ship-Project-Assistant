@@ -27,7 +27,10 @@ export const AGENT_PRESETS = [
   { id: 'codex', name: 'Codex CLI', role: 'Implementación y refactorización', roles: ['developer', 'tester'], roleEn: 'Implementation and refactoring', color: '#10A37F', autoDelivery: 'codex-hook', file: '~/.codex/hooks/orch-inbox.sh' },
   { id: 'gemini', name: 'Gemini CLI', role: 'Investigación y análisis de código', roles: ['researcher', 'docs'], roleEn: 'Research and code analysis', color: '#4285F4', autoDelivery: 'gemini-hook', file: '~/.gemini/settings.json' },
   { id: 'windsurf', name: 'Windsurf', role: 'Desarrollo guiado y refactor', roles: ['developer', 'reviewer'], roleEn: 'Guided development and refactoring', color: '#09B6A2', autoDelivery: 'windsurf-hook', file: '~/.codeium/windsurf/hooks.json' },
-  { id: 'copilot', name: 'GitHub Copilot', role: 'Asistencia en código y revisiones', roles: ['developer', 'reviewer'], roleEn: 'Code assistance and reviews', color: '#8B93A1', autoDelivery: 'copilot-hook', file: '~/.copilot/hooks/orch-inbox.sh' },
+  { id: 'copilot', name: 'GitHub Copilot', role: 'Asistencia en código y revisiones', roles: ['developer', 'reviewer'], roleEn: 'Code assistance and reviews', color: '#8B93A1', autoDelivery: 'copilot-hook', file: '~/.copilot/hooks/orch-inbox.json' },
+  { id: 'kilo', name: 'Kilo CLI', role: 'Implementación autónoma y refactorización', roles: ['developer'], roleEn: 'Autonomous implementation and refactoring', color: '#F59E0B', autoDelivery: 'kilo-cli', file: null },
+  { id: 'freebuff', name: 'Freebuff CLI', role: 'Autoejecución multi-agente CLI', roles: ['developer'], roleEn: 'Multi-agent CLI auto-execution', color: '#8B5CF6', autoDelivery: 'freebuff-cli', file: null },
+  { id: 'aider', name: 'Aider', role: 'Edición asistida en terminal y commits', roles: ['developer'], roleEn: 'Terminal-assisted editing and commits', color: '#14B8A6', autoDelivery: 'aider-cli', file: null },
 ]
 
 export const AUTO_DELIVERY_TYPES = new Set([
@@ -43,7 +46,7 @@ export const DELIVERY_FILE_LABEL = {
   'gemini-hook': '~/.gemini/settings.json',
   'cursor-hook': '~/.cursor/hooks.json',
   'windsurf-hook': '~/.codeium/windsurf/hooks.json',
-  'copilot-hook': '~/.copilot/hooks/orch-inbox.sh',
+  'copilot-hook': '~/.copilot/hooks/orch-inbox.json',
 }
 
 /** Archivo global de instrucciones de cada tipo de agente (bloque «Indicaciones de Spec2Ship»). */
@@ -56,15 +59,28 @@ export const INSTRUCTIONS_FILE_LABEL = {
   'cursor-hook': '~/.cursor/rules/spec2ship.mdc',
   'windsurf-hook': '~/.codeium/windsurf/memories/global_rules.md',
   'copilot-hook': '~/.copilot/copilot-instructions.md',
+  'kilo-cli': '~/.config/kilo/AGENTS.md',
+  'freebuff-cli': '~/.freebuff/AGENTS.md',
+  'aider-cli': '~/.aider/CONVENTIONS.md',
+  'amp-cli': '~/.config/amp/AGENTS.md',
+  'goose-cli': '~/.config/goose/AGENTS.md',
+  'kiro-cli': '~/.kiro/steering/spec2ship.md',
+  'cline-ext': '~/Documents/Cline/Rules/spec2ship.md',
+  'roo-code': '~/.roo/rules/spec2ship.md',
+  'continue-ext': '~/.continue/rules/spec2ship.md',
 }
 
 export function deliveryMeta(delivery, installed, lang = 'es') {
   const en = lang === 'en'
-  const isCustomAuto = delivery && delivery !== 'manual' && delivery !== 'none'
-  if (AUTO_DELIVERY_TYPES.has(delivery) || isCustomAuto) {
+  if (AUTO_DELIVERY_TYPES.has(delivery)) {
     return installed === false
       ? { label: en ? 'Automatic · not installed' : 'Automático · sin instalar', short: en ? 'Automatic' : 'Automático', color: '#D29922', bg: 'rgba(210,153,34,.14)', isAuto: true }
       : { label: en ? 'Automatic' : 'Automático', short: en ? 'Automatic' : 'Automático', color: '#2FB67C', bg: 'rgba(47,182,124,.14)', isAuto: true }
+  }
+  if (delivery && delivery !== 'manual' && delivery !== 'none') {
+    return installed === true
+      ? { label: en ? 'Automatic' : 'Automático', short: en ? 'Automatic' : 'Automático', color: '#2FB67C', bg: 'rgba(47,182,124,.14)', isAuto: true }
+      : { label: 'MCP / CLI', short: 'MCP / CLI', color: '#4C8DFF', bg: 'rgba(76,141,255,.14)', isAuto: false }
   }
   if (delivery === 'none') {
     return { label: en ? 'No inbox' : 'Sin buzón', short: en ? 'No inbox' : 'Sin buzón', color: 'var(--muted)', bg: 'var(--elev)', isAuto: false }
@@ -73,6 +89,7 @@ export function deliveryMeta(delivery, installed, lang = 'es') {
 }
 
 export const PRESENCE_META = {
+  thinking: { label: 'Pensando', en: 'Thinking', c: '#7C7CF0', pulse: true },
   online: { label: 'En línea', en: 'Online', c: '#2FB67C', pulse: true },
   recent: { label: 'Reciente', en: 'Recent', c: '#D29922' },
   idle: { label: 'Inactivo', en: 'Idle', c: '#8B93A1' },

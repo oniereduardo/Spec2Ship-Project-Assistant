@@ -108,6 +108,11 @@ async def lifespan(_: FastAPI):
     _refresh_agent_instructions()
     _refresh_agent_mcp_tokens()
     _reassign_from_disabled_agents()
+    try:  # S2S-134: lista de redes en uso para el servicio de rutas propias (macOS)
+        from .modules.integrations import egress_routes
+        egress_routes.sync_wanted()
+    except Exception:  # noqa: BLE001 - nunca impide arrancar
+        pass
     try:  # S2S-117: aviso si el arranque copió los datos a PostgreSQL o tuvo que seguir con SQLite
         from .modules.system import database_switch
         database_switch.notify_startup()
@@ -120,10 +125,15 @@ async def lifespan(_: FastAPI):
         logging.getLogger(__name__).exception("No se pudieron actualizar los hooks pre-commit")
     from .modules.memory_graph import watcher as git_watcher
     git_watcher.start()
+    from .modules.integrations import outbound as outbound_engine
+    outbound_engine.start()
     try:
         yield
     finally:
+        outbound_engine.stop()
         await git_watcher.stop()
+        from .modules.integrations import egress_gateway  # S2S-126: arranca en la primera ruta usada; se cierra aquí
+        egress_gateway.stop()
 
 
 def create_app() -> FastAPI:
@@ -144,7 +154,12 @@ def create_app() -> FastAPI:
             headers=getattr(exc, "headers", None),
         )
 
-    # El orden importa: CORS (último añadido = más externo) responde los preflight; luego el filtro local.
+    # El orden importa: CORS (último añadido = más externo) responde los preflight; luego el filtro local; luego auditoría.
+    from .modules.audit.middleware import AgentAccessMiddleware
+    from .modules.audit import router as audit_router
+    from .modules.projects import logical_router
+    from .modules.rules import import_router as rules_import_router
+    application.add_middleware(AgentAccessMiddleware)
     application.add_middleware(LocalOnlyMiddleware)
     application.add_middleware(
         CORSMiddleware,
@@ -168,6 +183,9 @@ def create_app() -> FastAPI:
     ):
         application.include_router(r.router)
     application.include_router(graph.topology_router)
+    application.include_router(audit_router.router)
+    application.include_router(logical_router.router)
+    application.include_router(rules_import_router.router)
 
     # Hook condicional Enterprise: en modo "community" nunca se importan ni montan rutas Enterprise.
     if settings.is_enterprise():

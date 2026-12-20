@@ -2,3 +2,4 @@ pytest
 httpx
 types-Markdown
 types-PyYAML
+cryptography>=42

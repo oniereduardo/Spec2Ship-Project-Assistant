@@ -203,7 +203,14 @@ def deliver_task_context(
         header["modules"] = hit
     elif paths:
         header["files"] = sorted(paths)[:8]
-    fixed = count_tokens({"task": header, "memory": memory, "version": "x" * 12}) + 4
+
+    # S2S-102 · CA-02: resumen corto de la issue/MR vinculada dentro del presupuesto de tokens
+    linked_issues = _linked_issues_summary(t["id"], pid, agent)
+
+    fixed_payload: dict[str, Any] = {"task": header, "memory": memory, "version": "x" * 12}
+    if linked_issues:
+        fixed_payload["linked_issues"] = linked_issues
+    fixed = count_tokens(fixed_payload) + 4
     req = ContextRequest(
         project_id=pid,
         workspace_id=ws,
@@ -220,6 +227,8 @@ def deliver_task_context(
     data.pop("workspace_id", None)
     data.pop("methodology", None)  # el agente ya sigue el protocolo; basta methodology_key
     out: dict[str, Any] = {"task": header, **data, "memory": memory}
+    if linked_issues:
+        out["linked_issues"] = linked_issues
     out["version"] = _version(out)
     out["estimated_tokens"] = count_tokens(out)
     out["estimated_tokens"] = count_tokens(out)  # segunda pasada: el número de tokens también ocupa
@@ -251,6 +260,45 @@ def deliver_task_context(
                     data={"agent": agent, "version": out["version"], "tokens": out["estimated_tokens"], "via": via})
     if since_version and since_version == out["version"]:
         return {"task": header["code"], "unchanged": True, "version": out["version"]}
+    return out
+
+
+def _linked_issues_summary(task_id: int, project_id: str, agent: str) -> list[dict[str, Any]]:
+    """S2S-102 · CA-02: resumen corto de la(s) issue(s) vinculadas (título, estado, últimos comentarios) en presupuesto."""
+    from app.modules.integrations import connector_access, outbound, providers as _providers
+
+    links = outbound.list_links(task_id)
+    if not links:
+        return []
+    out: list[dict[str, Any]] = []
+    for lk in links[:2]:
+        prov = lk["provider"]
+        ok, _ = connector_access.is_connector_allowed(project_id, prov, agent)
+        if not ok:
+            continue
+        item: dict[str, Any] = {
+            "provider": prov,
+            "external_id": lk["external_id"],
+            "title": (lk.get("title") or lk["external_id"])[:140],
+            "status": lk.get("external_status") or "",
+        }
+        if lk.get("url"):
+            item["url"] = lk["url"]
+        try:
+            live = _providers.read_issue(prov, lk["external_id"])
+            if live.get("title"):
+                item["title"] = str(live["title"])[:140]
+            if live.get("status"):
+                item["status"] = str(live["status"])[:60]
+            comments = live.get("comments") or []
+            if comments:
+                item["recent_comments"] = [
+                    f"{c.get('author') or 'user'}: {str(c.get('body') or '')[:120]}"
+                    for c in comments[-2:]
+                ]
+        except Exception:  # noqa: BLE001 — sin conexión o sin credenciales: usar metadatos locales del vínculo
+            pass
+        out.append(item)
     return out
 
 

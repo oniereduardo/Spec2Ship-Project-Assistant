@@ -6,6 +6,15 @@ APP="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$APP/bin/_env.sh"
 cd "$APP"
 before="$(cat VERSION 2>/dev/null || echo '?')"
+# S2S-122: el repositorio usa SHA-256; un Git anterior a 2.29 no puede descargarlo (mismo mínimo que install.sh)
+MIN_GIT="2.29.0"
+git_ver="$(git --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -1 || true)"
+IFS=. read -r g1 g2 g3 <<<"${git_ver:-0.0.0}"
+IFS=. read -r m1 m2 m3 <<<"${MIN_GIT}"
+if (( g1 * 1000000 + g2 * 1000 + ${g3:-0} < m1 * 1000000 + m2 * 1000 + m3 )); then
+  echo "✗ Git ${git_ver:-?} es anterior a ${MIN_GIT} y no puede descargar las actualizaciones de Spec2Ship (su repositorio usa SHA-256). Actualiza Git y vuelve a intentarlo." >&2
+  exit 1
+fi
 if [[ -n "$(git status --porcelain)" ]]; then
   echo "✗ Hay cambios sin confirmar en $APP; guárdalos o descártalos antes de actualizar." >&2; exit 1
 fi

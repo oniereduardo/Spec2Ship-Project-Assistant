@@ -4,6 +4,7 @@ import { useToast } from '@/core/live'
 import { useT } from '@/core/i18n'
 import { useConfirm } from '@/shared/components/Confirm'
 import { Btn, Field, Modal, Seg, inputStyle } from '@/shared/components/Form'
+import PathBrowseButton from '@/shared/components/PathBrowseButton'
 
 /* Conector «Contrato OpenAPI → tareas»: formulario (con secretos que nunca vuelven del backend) y panel de
    análisis: vista previa de endpoints por etiqueta y creación de tareas con subtareas por capa. */
@@ -104,7 +105,22 @@ export function OpenApiForm({ server, projects, agents = [], onClose }) {
             <Field label="Scope" hint={L('opcional', 'optional')}><input className="mono" value={f.scope} onChange={set('scope')} style={inputStyle} /></Field>
           </div>}
         </>}
-        {f.kind === 'file' && <Field label={L('Archivo', 'File')} hint={L('ruta absoluta o relativa al proyecto; JSON o YAML', 'absolute or project-relative path; JSON or YAML')}><input className="mono" value={f.file} onChange={set('file')} placeholder="docs/openapi.json" style={inputStyle} /></Field>}
+        {f.kind === 'file' && (
+          <Field label={L('Archivo', 'File')} hint={L('ruta absoluta o relativa al proyecto; JSON o YAML', 'absolute or project-relative path; JSON or YAML')}>
+            <div style={{ display: 'flex', gap: 6 }}>
+              <input className="mono" value={f.file} onChange={set('file')} placeholder="docs/openapi.json" style={{ ...inputStyle, flex: 1 }} />
+              <PathBrowseButton
+                mode="file"
+                value={f.file}
+                projectId={f.project_id}
+                relativeToProject={!!f.project_id}
+                extensions={['json', 'yaml', 'yml']}
+                onSelect={(selected) => set('file')(selected)}
+                title={L('Selecciona el archivo OpenAPI / Swagger', 'Select OpenAPI / Swagger file')}
+              />
+            </div>
+          </Field>
+        )}
         {f.kind === 'wso2' && <>
           <div style={grid2}>
             <Field label="API Manager" hint="https://am…"><input className="mono" value={f.am_url} onChange={set('am_url')} style={inputStyle} /></Field>

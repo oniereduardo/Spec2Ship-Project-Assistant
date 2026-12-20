@@ -1,6 +1,8 @@
 # 📋 Estándar Global de Planificación de Tareas (`GLOBAL_TASK_PLANNING_STANDARD`)
 
 > Regla global permanente y obligatoria para **todos los proyectos registrados o futuros** en Spec2Ship, independientemente del lenguaje, framework o stack tecnológico.
+>
+> **Flujo y artefactos por proyecto:** las etapas activas, los artefactos por etapa y si la metodología exige revisión formal los define la regla del proyecto (`projects/<id>/rules/00-methodology.md`, generada a partir de su proyecto lógico). Consulta siempre `00-methodology.md` antes de planificar.
 
 Toda tarea nueva o refactorizada debe alinearse con la tarjeta del Kanban —donde el icono superior izquierdo ya identifica el proyecto, junto con el código de tarea, estimación en horas, complejidad, prioridad y progreso de subtareas (`completadas/total`)— y estructurarse estrictamente bajo las 5 secciones siguientes:
 

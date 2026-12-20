@@ -69,6 +69,158 @@ def _paths(files, scope) -> list[str]:
 _BACKFILL = {("tasks", "complexity"): _backfill_complexity, ("tasks", "required_role"): _backfill_required_role}
 
 
+def compute_repo_key(repo_path: str | None) -> str:
+    """Identidad estable de un repositorio independiente de la máquina (nunca guarda credenciales/URL cruda).
+
+    Usa `parse_remote()` sobre `origin` (o el primer remoto disponible); si no hay remoto git, usa hash de la ruta."""
+    import hashlib
+    import subprocess
+    from pathlib import Path
+
+    raw = str(repo_path or "").strip()
+    if not raw:
+        return ""
+    p = Path(raw)
+    if (p / ".git").exists():
+        try:
+            from app.modules.integrations.repo_service import parse_remote
+            for remote_cmd in (["git", "-C", str(p), "remote", "get-url", "origin"],):
+                out = subprocess.run(remote_cmd, capture_output=True, text=True, timeout=5, check=False)
+                url = (out.stdout or "").strip() if out.returncode == 0 else ""
+                if not url:
+                    rlist = subprocess.run(["git", "-C", str(p), "remote"], capture_output=True, text=True, timeout=5, check=False)
+                    first = next((ln.strip() for ln in (rlist.stdout or "").splitlines() if ln.strip()), "")
+                    if first:
+                        o2 = subprocess.run(["git", "-C", str(p), "remote", "get-url", first], capture_output=True, text=True, timeout=5, check=False)
+                        url = (o2.stdout or "").strip() if o2.returncode == 0 else ""
+                if url:
+                    parsed = parse_remote(url)
+                    if parsed:
+                        host, path_part = parsed
+                        return f"{host.lower()}/{path_part.strip('/').lower()}"
+        except Exception:
+            pass
+    try:
+        resolved = str(p.resolve())
+    except OSError:
+        resolved = raw
+    digest = hashlib.sha256(resolved.encode("utf-8")).hexdigest()[:16]
+    return f"local/{digest}"
+
+
+def backfill_logical_projects(conn: Connection) -> int:
+    """Relleno 1 a 1 idempotente: crea un `logical_projects` por cada `projects` sin `logical_project_id` y calcula `repo_key`."""
+    import json
+    from app.db.helpers import now
+
+    ts = now()
+    rows_found = conn.execute(
+        text(
+            "SELECT id, workspace_id, name, path, color, methodology_key, methodology_config, "
+            "logical_project_id, repo_key, linked_by, created_at, updated_at FROM projects"
+        )
+    ).mappings().all()
+    updated = 0
+    is_pg = conn.dialect.name == "postgresql"
+    for p in rows_found:
+        lp_id = p.get("logical_project_id")
+        rkey = (p.get("repo_key") or "").strip()
+        new_rkey = rkey or compute_repo_key(p.get("path"))
+        if not lp_id:
+            lp_id = p["id"]
+            exists = conn.execute(text("SELECT 1 FROM logical_projects WHERE id=:id"), {"id": lp_id}).fetchone()
+            if not exists:
+                mcfg = p.get("methodology_config")
+                mcfg_str = mcfg if isinstance(mcfg, str) else json.dumps(mcfg or {}, ensure_ascii=False)
+                cast_json = "CAST(:mcfg AS JSONB)" if is_pg else ":mcfg"
+                cast_layers = "CAST(:layers AS JSONB)" if is_pg else ":layers"
+                conn.execute(
+                    text(
+                        f"INSERT INTO logical_projects(id, workspace_id, name, project_type, layers, "
+                        f"methodology_key, methodology_config, domain_context, color, created_by, created_at, updated_at) "
+                        f"VALUES (:id, :ws, :name, 'other', {cast_layers}, :mkey, {cast_json}, '', :color, :cby, :cat, :uat)"
+                    ),
+                    {
+                        "id": lp_id,
+                        "ws": p.get("workspace_id") or "default",
+                        "name": p["name"],
+                        "layers": "[]",
+                        "mkey": p.get("methodology_key") or "spec_driven",
+                        "mcfg": mcfg_str,
+                        "color": p.get("color") or "",
+                        "cby": p.get("linked_by") or "default",
+                        "cat": p.get("created_at") or ts,
+                        "uat": p.get("updated_at") or ts,
+                    },
+                )
+            conn.execute(
+                text("UPDATE projects SET logical_project_id=:lp, repo_key=:rk WHERE id=:id"),
+                {"lp": lp_id, "rk": new_rkey, "id": p["id"]},
+            )
+            updated += 1
+        elif not rkey and new_rkey:
+            conn.execute(text("UPDATE projects SET repo_key=:rk WHERE id=:id"), {"rk": new_rkey, "id": p["id"]})
+            updated += 1
+    return updated
+
+
+def _sqlite_rebuild_table_for_check(conn: Connection, table_name: str, required_token: str) -> bool:
+    """Reconstruye de forma segura una tabla SQLite cuando su CHECK constraint no incluye `required_token`."""
+    row_sql = conn.execute(
+        text("SELECT sql FROM sqlite_master WHERE type='table' AND name=:n"), {"n": table_name}
+    ).fetchone()
+    if not row_sql or not row_sql[0]:
+        return False
+    ddl = str(row_sql[0])
+    if "CHECK" not in ddl.upper() or required_token in ddl:
+        return False
+    model_table = Base.metadata.tables.get(table_name)
+    if model_table is None:
+        return False
+    insp = inspect(conn)
+    old_cols = [c["name"] for c in insp.get_columns(table_name)]
+    common = [c.name for c in model_table.columns if c.name in old_cols]
+    if not common:
+        return False
+    tmp_name = f"__tmp_old_{table_name}"
+    cols_csv = ", ".join(common)
+    conn.execute(text("PRAGMA foreign_keys = OFF"))
+    try:
+        conn.execute(text(f"ALTER TABLE {table_name} RENAME TO {tmp_name}"))
+        model_table.create(bind=conn, checkfirst=False)
+        conn.execute(text(f"INSERT INTO {table_name} ({cols_csv}) SELECT {cols_csv} FROM {tmp_name}"))
+        conn.execute(text(f"DROP TABLE {tmp_name}"))
+    finally:
+        conn.execute(text("PRAGMA foreign_keys = ON"))
+    return True
+
+
+def _ensure_check_constraints(conn: Connection) -> None:
+    """Actualiza CHECK constraints aditivos en SQLite y PostgreSQL (rol analyst, logical_project, PART_OF)."""
+    insp = inspect(conn)
+    existing = set(insp.get_table_names())
+    if conn.dialect.name == "sqlite":
+        if "project_members" in existing:
+            _sqlite_rebuild_table_for_check(conn, "project_members", "'analyst'")
+        if "graph_nodes" in existing:
+            _sqlite_rebuild_table_for_check(conn, "graph_nodes", "'logical_project'")
+        if "graph_edges" in existing:
+            _sqlite_rebuild_table_for_check(conn, "graph_edges", "'PART_OF'")
+    elif conn.dialect.name == "postgresql":
+        updates = [
+            ("project_members", "ck_project_members_role",
+             "role IN ('architect','pm','backend_dev','frontend_dev','mobile_dev','qa_engineer','devops','analyst')"),
+            ("graph_nodes", "ck_graph_nodes_kind",
+             "node_kind IN ('project','logical_project','capability','contract','event','package','use_case','business_rule')"),
+            ("graph_edges", "ck_graph_edges_type",
+             "type IN ('belongs_to','depends_on','triggers','cross_project_link','EXPOSES','CONSUMES','IMPLEMENTS','GOVERNED_BY','DEPENDS_ON','PART_OF')"),
+        ]
+        for tbl, cname, expr in updates:
+            if tbl in existing:
+                conn.execute(text(f"ALTER TABLE {tbl} DROP CONSTRAINT IF EXISTS {cname}"))
+                conn.execute(text(f"ALTER TABLE {tbl} ADD CONSTRAINT {cname} CHECK ({expr})"))
+
+
 def complexity_for(hours: float | None, priority: str | None = None) -> str:
     """Complejidad que corresponde a unas horas estimadas; sin horas, la prioridad (misma regla que el relleno)."""
     if hours is None:
@@ -110,4 +262,7 @@ def add_missing_columns(conn: Connection) -> list[str]:
             backfill = _BACKFILL.get((table.name, column.name))
             if backfill:
                 backfill(conn)
+    _ensure_check_constraints(conn)
+    if "projects.logical_project_id" in added or "projects.repo_key" in added:
+        backfill_logical_projects(conn)
     return added

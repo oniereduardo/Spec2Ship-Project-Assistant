@@ -590,6 +590,25 @@ export function UpdateOverlay() {
             </span>
           </div>
 
+          {st?.git_outdated && (
+            <div
+              data-testid="update-git-outdated"
+              style={{
+                padding: "9px 12px",
+                borderRadius: 8,
+                border: "1px solid rgba(240,82,82,.4)",
+                background: "rgba(240,82,82,.1)",
+                color: "#F05252",
+                fontSize: 12,
+              }}
+            >
+              {L(
+                `Git ${st.git_version} es anterior a ${st.git_min} y no puede descargar esta actualización (el repositorio usa SHA-256). Actualiza Git y vuelve a intentarlo.`,
+                `Git ${st.git_version} is older than ${st.git_min} and cannot download this update (the repository uses SHA-256). Update Git and try again.`,
+              )}
+            </div>
+          )}
+
           {st?.dirty && (
             <div
               style={{
@@ -628,7 +647,7 @@ export function UpdateOverlay() {
               type="button"
               onClick={applyNow}
               loading={applyingReq}
-              disabled={applyingReq || Boolean(st?.dirty)}
+              disabled={applyingReq || Boolean(st?.dirty) || Boolean(st?.git_outdated)}
               style={{ padding: "8px 16px", fontSize: 13 }}
             >
               {L("Aplicar actualización", "Apply update")}

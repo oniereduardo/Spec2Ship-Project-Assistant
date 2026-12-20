@@ -10,3 +10,5 @@ alembic>=1.13
 psycopg[binary]>=3.2
 tree-sitter>=0.23
 tree-sitter-language-pack>=0.7
+psutil>=5.9
+truststore>=0.9

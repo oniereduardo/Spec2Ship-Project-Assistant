@@ -27,47 +27,118 @@ export function AgentModal({
   const editing = !!agent && agent.configured !== false;
   const toast = useToast();
 
+  const [profiles, setProfiles] = useState([]);
+  const [runnerDefaults, setRunnerDefaults] = useState({});
+  const [roleCatalog, setRoleCatalog] = useState([]);
+  const [manageRoles, setManageRoles] = useState(false);
+
   const initialPreset =
     preset ??
     AGENT_PRESETS.find(
-      (p) => p.name.toLowerCase() === (agent?.name || "").toLowerCase(),
+      (p) =>
+        p.name.toLowerCase() === (agent?.name || "").toLowerCase() ||
+        (agent?.delivery && p.autoDelivery === agent.delivery),
     ) ??
     null;
 
-  const presetRole = (p) =>
-    en ? (p?.roleEn ?? p?.role ?? "") : (p?.role ?? "");
+  // Catálogo unificado: perfiles reales del backend (built-in + custom) con fallback a AGENT_PRESETS
+  const catalog = useMemo(() => {
+    const presetByDelivery = new Map(
+      AGENT_PRESETS.map((p) => [p.autoDelivery, p]),
+    );
+    const presetByName = new Map(
+      AGENT_PRESETS.map((p) => [p.name.toLowerCase(), p]),
+    );
+    if (profiles.length > 0) {
+      return profiles.map((prof) => {
+        const pr =
+          presetByDelivery.get(prof.id) ||
+          presetByName.get(String(prof.name || "").toLowerCase());
+        const supportsHook = Boolean(
+          prof.hook_file && prof.hook_strategy && prof.hook_strategy !== "none",
+        );
+        return {
+          id: prof.id,
+          name: prof.name,
+          roles: pr?.roles ?? [],
+          color: prof.color || pr?.color || AGENT_COLORS[3],
+          deliveryId: prof.id,
+          supportsHook,
+          hookFile: supportsHook ? prof.hook_file : null,
+          instructionsFile:
+            prof.instructions_file || INSTRUCTIONS_FILE_LABEL[prof.id] || null,
+        };
+      });
+    }
+    return AGENT_PRESETS.map((p) => {
+      const supportsHook = AUTO_DELIVERY_TYPES.has(p.autoDelivery);
+      return {
+        id: p.autoDelivery || p.id,
+        name: p.name,
+        roles: p.roles ?? [],
+        color: p.color,
+        deliveryId: p.autoDelivery || null,
+        supportsHook,
+        hookFile: supportsHook ? DELIVERY_FILE_LABEL[p.autoDelivery] : null,
+        instructionsFile: INSTRUCTIONS_FILE_LABEL[p.autoDelivery] ?? null,
+      };
+    });
+  }, [profiles]);
 
-  const [selPreset, setSelPreset] = useState(
-    initialPreset?.id ?? (agent ? "custom" : "claude"),
-  );
+  const [selProfileId, setSelProfileId] = useState(() => {
+    if (agent?.delivery && agent.delivery !== "manual" && agent.delivery !== "none") {
+      return agent.delivery;
+    }
+    if (initialPreset?.autoDelivery) return initialPreset.autoDelivery;
+    return agent ? "custom" : "claude-hook";
+  });
   const [name, setName] = useState(
     agent?.name ?? initialPreset?.name ?? "Claude Code",
   );
   const [roles, setRoles] = useState(
     agent?.roles ?? (initialPreset?.roles ?? []),
   );
-  const [role, setRole] = useState(
-    agent?.role ?? presetRole(initialPreset ?? AGENT_PRESETS[0]),
-  );
-  const [roleCatalog, setRoleCatalog] = useState([]);
-  const [manageRoles, setManageRoles] = useState(false);
   const [color, setColor] = useState(
     agent?.color || initialPreset?.color || AGENT_COLORS[0],
   );
 
-  const autoTypeOf = (presetId, curDelivery) => {
-    if (AUTO_DELIVERY_TYPES.has(curDelivery)) return curDelivery;
-    const pr = AGENT_PRESETS.find((p) => p.id === presetId);
-    return pr?.autoDelivery ?? null;
-  };
-  const autoType = autoTypeOf(selPreset, editing ? agent?.delivery : null);
+  // Al cargar perfiles reales del backend, enlazar el perfil del agente editado si coincide por nombre o delivery
+  useEffect(() => {
+    if (!profiles.length) return;
+    if (editing) {
+      const match =
+        profiles.find((p) => p.id === agent?.delivery) ||
+        profiles.find(
+          (p) => p.name.toLowerCase() === (agent?.name || "").toLowerCase(),
+        );
+      if (match) setSelProfileId(match.id);
+    }
+  }, [profiles, editing, agent?.delivery, agent?.name]);
+
+  const selectedProfile = useMemo(
+    () =>
+      catalog.find((p) => p.id === selProfileId) ||
+      catalog.find(
+        (p) => p.name.toLowerCase() === (name || "").trim().toLowerCase(),
+      ) ||
+      null,
+    [catalog, selProfileId, name],
+  );
+
+  const supportsHook = Boolean(selectedProfile?.supportsHook);
+  const supportsMcpCli = Boolean(selectedProfile && !supportsHook);
 
   const [mode, setMode] = useState(() => {
     if (agent?.delivery === "none") return "none";
-    if (agent?.delivery && AUTO_DELIVERY_TYPES.has(agent.delivery))
-      return "auto";
     if (agent?.delivery === "manual") return "manual";
-    return autoType ? "auto" : "manual";
+    if (agent?.delivery && AUTO_DELIVERY_TYPES.has(agent.delivery)) return "auto";
+    if (agent?.delivery && agent.delivery !== "manual" && agent.delivery !== "none") {
+      return "mcp";
+    }
+    if (initialPreset?.autoDelivery) {
+      return AUTO_DELIVERY_TYPES.has(initialPreset.autoDelivery) ? "auto" : "mcp";
+    }
+    return agent ? "manual" : "auto";
   });
   const [installNow, setInstallNow] = useState(false);
   const [addInstr, setAddInstr] = useState(false);
@@ -76,24 +147,30 @@ export function AgentModal({
 
   useEffect(() => {
     let alive = true;
-    api
-      .get("/api/agents/roles")
-      .then((d) => {
-        if (alive) setRoleCatalog(Array.isArray(d) ? d : d?.roles ?? []);
-      })
-      .catch(() => { /* catálogo opcional; si falla se usan ids crudos */ });
+    Promise.all([
+      api.get("/api/agents/roles").catch(() => []),
+      api.get("/api/agents/profiles").catch(() => ({ profiles: [] })),
+      api.get("/api/agents/runner/config").catch(() => ({ defaults: {} })),
+    ]).then(([rolesRes, profRes, runRes]) => {
+      if (!alive) return;
+      setRoleCatalog(Array.isArray(rolesRes) ? rolesRes : rolesRes?.roles ?? []);
+      const plist = Array.isArray(profRes) ? profRes : profRes?.profiles ?? [];
+      setProfiles(plist);
+      setRunnerDefaults(runRes?.defaults || {});
+    });
     return () => { alive = false; };
   }, []);
 
-  const pickPreset = (p) => {
-    setSelPreset(p.id);
+  const pickProfile = (p) => {
+    setSelProfileId(p.id);
     if (!editing) {
       setName(p.id === "custom" ? "" : p.name);
       setRoles(p.id === "custom" ? [] : (p.roles ?? []));
       setColor(p.color || AGENT_COLORS[3]);
     }
-    if (p.autoDelivery) setMode("auto");
-    else if (mode === "auto") setMode("manual");
+    if (p.supportsHook) setMode("auto");
+    else if (p.deliveryId) setMode("mcp");
+    else setMode("manual");
     setInstallNow(false);
     setAddInstr(false);
     setErr({});
@@ -101,14 +178,24 @@ export function AgentModal({
 
   const finalDelivery =
     mode === "auto"
-      ? (autoType ?? "manual")
-      : mode === "none"
-        ? "none"
-        : "manual";
-  const hookFile = AUTO_DELIVERY_TYPES.has(finalDelivery)
-    ? DELIVERY_FILE_LABEL[finalDelivery]
-    : null;
-  const instrFile = INSTRUCTIONS_FILE_LABEL[finalDelivery] ?? null;
+      ? (selectedProfile?.supportsHook ? selectedProfile.deliveryId : "manual")
+      : mode === "mcp"
+        ? (selectedProfile?.deliveryId ?? "manual")
+        : mode === "none"
+          ? "none"
+          : "manual";
+  const hookFile =
+    mode === "auto" && selectedProfile?.supportsHook
+      ? selectedProfile.hookFile
+      : null;
+  const instrFile =
+    (mode === "auto" || mode === "mcp")
+      ? (selectedProfile?.instructionsFile ?? INSTRUCTIONS_FILE_LABEL[finalDelivery] ?? null)
+      : null;
+  const runnerInfo =
+    runnerDefaults[(name || "").trim()] ||
+    (selectedProfile ? runnerDefaults[selectedProfile.name] : null) ||
+    null;
 
   const validate = () => {
     const e = {};
@@ -150,11 +237,7 @@ export function AgentModal({
           delivery: finalDelivery,
         });
       }
-      if (
-        mode === "auto" &&
-        installNow &&
-        AUTO_DELIVERY_TYPES.has(finalDelivery)
-      ) {
+      if (mode === "auto" && installNow && supportsHook) {
         try {
           await api.post(
             `/api/agents/config/${encodeURIComponent(saved.name)}/hook`,
@@ -182,7 +265,11 @@ export function AgentModal({
           editing
             ? L(`${saved.name} actualizado`, `${saved.name} updated`)
             : L(`${saved.name} añadido`, `${saved.name} added`),
-          finalDelivery === "none" ? L("sin buzón", "no inbox") : finalDelivery,
+          finalDelivery === "none"
+            ? L("sin buzón", "no inbox")
+            : mode === "mcp"
+              ? "MCP / CLI"
+              : finalDelivery,
         );
       }
       // S2S-108: con el rol nuevo recibe las tareas sin empezar que ahora cubre (o las cede si lo pierde)
@@ -199,7 +286,7 @@ export function AgentModal({
           list,
         );
       }
-      if (mode === "auto" && addInstr && instrFile) {
+      if ((mode === "auto" || mode === "mcp") && addInstr && instrFile) {
         try {
           await api.post(
             `/api/agents/config/${encodeURIComponent(saved.name)}/instructions`,
@@ -225,7 +312,7 @@ export function AgentModal({
         }
       }
       onSaved?.(saved, {
-        hookInstalled: mode === "auto" && (installNow || addInstr),
+        hookInstalled: (mode === "auto" && installNow) || addInstr,
       });
       onClose();
     } catch (e2) {
@@ -237,6 +324,49 @@ export function AgentModal({
 
   const manualCmd = `ORCH_AGENT="${name.trim() || "MyAgent"}" ~/.ai-orchestrator/bin/orch inbox`;
 
+  const deliveryOptions = [
+    ...(supportsHook
+      ? [
+          {
+            id: "auto",
+            title: L("Automático (Hook / Plugin)", "Automatic (Hook / Plugin)"),
+            desc: L(
+              "Le llegan los mensajes automáticamente mediante su hook o plugin nativo.",
+              "Messages arrive automatically via its native hook or plugin.",
+            ),
+          },
+        ]
+      : []),
+    ...(supportsMcpCli
+      ? [
+          {
+            id: "mcp",
+            title: "MCP / CLI",
+            desc: L(
+              "No requiere hook: se comunica con Spec2Ship mediante el servidor MCP y/o su CLI directa.",
+              "No hook needed: communicates with Spec2Ship via the MCP server and/or its direct CLI.",
+            ),
+          },
+        ]
+      : []),
+    {
+      id: "manual",
+      title: "Manual",
+      desc: L(
+        "Le pides que revise su buzón cuando quieras con orch inbox.",
+        "Ask it to check its inbox whenever you want with orch inbox.",
+      ),
+    },
+    {
+      id: "none",
+      title: L("Sin buzón", "No inbox"),
+      desc: L(
+        "No recibe mensajes. Solo aparece en el tablero y filtros.",
+        "Does not receive messages. Only appears on the board and filters.",
+      ),
+    },
+  ];
+
   return (
     <Modal
       title={
@@ -246,7 +376,7 @@ export function AgentModal({
       }
       kicker={L("Agentes", "Agents")}
       onClose={onClose}
-      width={580}
+      width={600}
       footer={
         <>
           <span style={{ marginLeft: "auto" }} />
@@ -273,20 +403,27 @@ export function AgentModal({
             </span>
             <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
               {[
-                ...AGENT_PRESETS,
+                ...catalog,
                 {
                   id: "custom",
                   name: L("Personalizado", "Custom"),
                   color: "#8B93A1",
-                  autoDelivery: null,
+                  deliveryId: null,
+                  supportsHook: false,
                 },
               ].map((p) => {
-                const on = selPreset === p.id;
+                const on = selProfileId === p.id;
+                const cliAvail = Boolean(runnerDefaults[p.name]?.available);
                 return (
                   <button
                     key={p.id}
                     type="button"
-                    onClick={() => pickPreset(p)}
+                    onClick={() => pickProfile(p)}
+                    title={
+                      cliAvail
+                        ? L("CLI detectado en este equipo", "CLI detected on this machine")
+                        : undefined
+                    }
                     style={{
                       display: "inline-flex",
                       alignItems: "center",
@@ -308,6 +445,16 @@ export function AgentModal({
                       }}
                     />
                     {p.name}
+                    {cliAvail && (
+                      <span
+                        style={{
+                          width: 5,
+                          height: 5,
+                          borderRadius: "50%",
+                          background: "#2FB67C",
+                        }}
+                      />
+                    )}
                   </button>
                 );
               })}
@@ -418,48 +565,16 @@ export function AgentModal({
         <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
           <span style={{ fontSize: 12, fontWeight: 500 }}>
             {L(
-              "¿Cómo le llegan tus mensajes?",
-              "How should your messages reach it?",
+              "¿Cómo se comunica con Spec2Ship?",
+              "How does it communicate with Spec2Ship?",
             )}
           </span>
-          {[
-            {
-              id: "auto",
-              title: L("Automático", "Automatic"),
-              desc: autoType
-                ? L(
-                    "Le llegan solos: instalamos un pequeño enlace en su configuración.",
-                    "Delivered automatically: we add a small hook to its config.",
-                  )
-                : L(
-                    "Disponible para agentes con perfil compatible o personalizado",
-                    "Available for agents with a supported or custom profile",
-                  ),
-              disabled: !autoType,
-            },
-            {
-              id: "manual",
-              title: "Manual",
-              desc: L(
-                "Le pides que revise su buzón cuando quieras con orch inbox.",
-                "Ask it to check its inbox whenever you want with orch inbox.",
-              ),
-            },
-            {
-              id: "none",
-              title: L("Sin buzón", "No inbox"),
-              desc: L(
-                "No recibe mensajes. Solo aparece en el tablero y filtros.",
-                "Does not receive messages. Only appears on the board and filters.",
-              ),
-            },
-          ].map((opt) => {
+          {deliveryOptions.map((opt) => {
             const on = mode === opt.id;
             return (
               <button
                 key={opt.id}
                 type="button"
-                disabled={opt.disabled}
                 onClick={() => setMode(opt.id)}
                 style={{
                   textAlign: "left",
@@ -603,6 +718,98 @@ export function AgentModal({
                 </span>
               </label>
             )}
+          </div>
+        )}
+
+        {mode === "mcp" && (
+          <div
+            style={{
+              padding: "10px 12px",
+              borderRadius: 9,
+              border: "1px solid rgba(76,141,255,.35)",
+              background: "rgba(76,141,255,.06)",
+              display: "flex",
+              flexDirection: "column",
+              gap: 8,
+              fontSize: 12,
+            }}
+          >
+            <div style={{ color: "var(--fg)", lineHeight: 1.45 }}>
+              {L(
+                "Este agente no usa hooks de buzón: consulta y responde a Spec2Ship mediante el servidor MCP (spec2ship-memory-graph) y/o su CLI.",
+                "This agent does not use inbox hooks: it queries and replies to Spec2Ship via the MCP server (spec2ship-memory-graph) and/or its CLI.",
+              )}
+            </div>
+            {instrFile && (
+              <label
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 8,
+                  fontSize: 12,
+                  cursor: "pointer",
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={addInstr}
+                  onChange={(e) => setAddInstr(e.target.checked)}
+                  style={{ accentColor: "var(--acc)" }}
+                />
+                <span>
+                  {L(
+                    "Añadir también las indicaciones de Spec2Ship en ",
+                    "Also add Spec2Ship instructions to ",
+                  )}
+                  <span className="mono">{instrFile}</span>
+                </span>
+              </label>
+            )}
+          </div>
+        )}
+
+        {runnerInfo && mode !== "none" && (
+          <div
+            style={{
+              padding: "10px 12px",
+              borderRadius: 9,
+              border: "1px solid var(--line)",
+              background: "var(--bg)",
+              display: "flex",
+              flexDirection: "column",
+              gap: 6,
+              fontSize: 12,
+            }}
+          >
+            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+              <span style={{ fontWeight: 500 }}>
+                {L("Ejecutor CLI (respuesta automática en chat)", "CLI runner (auto-reply in chat)")}
+              </span>
+              <span
+                className="mono"
+                style={{
+                  marginLeft: "auto",
+                  fontSize: 10.5,
+                  padding: "2px 7px",
+                  borderRadius: 999,
+                  background: runnerInfo.available ? "rgba(47,182,124,.14)" : "var(--elev)",
+                  color: runnerInfo.available ? "#2FB67C" : "var(--muted)",
+                }}
+              >
+                {runnerInfo.available
+                  ? L(`CLI «${runnerInfo.binary}» disponible`, `CLI “${runnerInfo.binary}” available`)
+                  : L(`CLI «${runnerInfo.binary}» no detectado`, `CLI “${runnerInfo.binary}” not found`)}
+              </span>
+            </div>
+            <div className="mono" style={{ fontSize: 11, color: "var(--muted)", overflowWrap: "anywhere" }}>
+              {(runnerInfo.command || []).join(" ")}
+            </div>
+            <div style={{ fontSize: 11.5, color: "var(--muted)" }}>
+              {L(
+                "Activa o desactiva la autoejecución por proyecto en Ajustes › Configurar agentes.",
+                "Enable or disable auto-execution per project in Settings › Configure agents.",
+              )}
+            </div>
           </div>
         )}
 

@@ -41,6 +41,8 @@ export default function Agents({ project = "all", byId, go, arg, setCrumb }) {
   const { lang, en, L } = useT();
   const { data, error, reload } = useData("/api/agents", [
     "agent",
+    "agent_run",
+    "runner",
     "task",
     "handoff",
     "message",
@@ -90,7 +92,9 @@ export default function Agents({ project = "all", byId, go, arg, setCrumb }) {
     : [];
   const configured = allAgents.filter((a) => a.configured !== false);
   const detected = allAgents.filter((a) => a.configured === false);
-  const online = configured.filter((a) => a.presence === "online").length;
+  const online = configured.filter(
+    (a) => a.presence === "online" || a.presence === "thinking",
+  ).length;
   const activeAgent = chatAgent
     ? (allAgents.find((a) => a.name === chatAgent) ?? null)
     : null;
@@ -536,6 +540,7 @@ function AgentChatPane({
         body,
         ...extra,
         recipient: recipient || a.name,
+        ...(project && project !== "all" ? { project_id: project } : {}),
         ...(extra?.reply_to ? { kind: "answer" } : {}),
       })
       .then(() =>
@@ -587,9 +592,29 @@ function AgentChatPane({
             <span style={{ fontWeight: 600, fontSize: 14 }}>{a.name}</span>
             <DeliveryBadge delivery={a.delivery} installed={a.auto_delivery} />
           </span>
-          <span className="mono trunc" style={{ fontSize: 11, color: p.c }}>
-            {presenceLabel(a.presence, lang)} ·{" "}
-            {ageLabel(a.last_seen_age_s, en)}
+          <span
+            className="mono trunc"
+            style={{
+              fontSize: 11,
+              color: p.c,
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 5,
+            }}
+          >
+            <span
+              className={p.pulse ? "pulse" : ""}
+              style={{
+                width: 6,
+                height: 6,
+                borderRadius: "50%",
+                background: p.c,
+                flex: "none",
+              }}
+            />
+            {a.presence === "thinking"
+              ? L("Pensando…", "Thinking…")
+              : `${presenceLabel(a.presence, lang)}${a.last_seen_age_s != null ? ` · ${ageLabel(a.last_seen_age_s, en)}` : ""}`}
           </span>
         </span>
         <button
@@ -660,6 +685,7 @@ function AgentChatPane({
         defaultRecipient={a.name}
         projectId={project !== "all" ? project : null}
         onOpenArtifact={(ref) => go("artifacts", ref)}
+        onOpenTask={(t) => t?.id && go("tasks", t.id)}
         submitLabel={
           isNoInbox ? L("Guardar nota", "Save note") : L("Enviar", "Send")
         }
@@ -914,6 +940,7 @@ function AgentCard({
           }}
         >
           <span
+            className={p.pulse ? "pulse" : ""}
             style={{
               width: 6,
               height: 6,
@@ -921,7 +948,9 @@ function AgentCard({
               background: p.c,
             }}
           />
-          {presenceLabel(a.presence, lang)}
+          {a.presence === "thinking"
+            ? L("Pensando…", "Thinking…")
+            : presenceLabel(a.presence, lang)}
         </span>
         <DeliveryBadge delivery={a.delivery} installed={a.auto_delivery} />
         <span

@@ -16,6 +16,7 @@ ROOT = Path(tempfile.mkdtemp(prefix="orch-test-"))
 os.environ["ORCH_ROOT"] = str(ROOT)
 os.environ["ORCH_DB"] = str(ROOT / "projects" / "orchestrator.db")
 os.environ["ORCH_SECRETS"] = "file"  # nunca tocar el llavero real del sistema
+os.environ.pop("ORCH_PG_PORT", None)  # S2S-123: el puerto de PostgreSQL sale del config.json temporal (5432)
 # Carpeta personal temporal: los archivos de instrucciones, hooks y MCP de los agentes (~/.claude/CLAUDE.md,
 # ~/.gemini/GEMINI.md…) nunca son los reales, aunque el backend los actualice al arrancar (S2S-086).
 _REAL_HOME = Path.home()

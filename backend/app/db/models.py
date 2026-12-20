@@ -82,6 +82,43 @@ class User(Base):
     updated_at: Mapped[str] = mapped_column(String(64), nullable=False)
 
 
+class LogicalProject(Base):
+    """Capa organizativa de producto: agrupa 0..N repositorios (`projects`) bajo un mismo proyecto lógico."""
+    __tablename__ = "logical_projects"
+
+    id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(
+        String(128), nullable=False, default="default", server_default="default", index=True
+    )
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    project_type: Mapped[str] = mapped_column(
+        String(64), nullable=False, default="other", server_default="other"
+    )
+    layers: Mapped[list[Any]] = mapped_column(
+        JSONType, nullable=False, default=list, server_default=text("'[]'")
+    )
+    methodology_key: Mapped[str] = mapped_column(
+        String(64), nullable=False, default="spec_driven", server_default="spec_driven"
+    )
+    methodology_config: Mapped[dict[str, Any]] = mapped_column(
+        JSONType, nullable=False, default=dict, server_default=text("'{}'")
+    )
+    domain_context: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
+    color: Mapped[str] = mapped_column(String(32), nullable=False, default="", server_default="")
+    created_by: Mapped[str] = mapped_column(
+        String(128), nullable=False, default="default", server_default="default"
+    )
+    created_at: Mapped[str] = mapped_column(String(64), nullable=False)
+    updated_at: Mapped[str] = mapped_column(String(64), nullable=False)
+
+    __table_args__ = (
+        CheckConstraint(
+            "project_type IN ('mobile_app','web_app','rest_api','distributed_system','library','other')",
+            name="ck_logical_projects_type",
+        ),
+    )
+
+
 class Project(Base):
     __tablename__ = "projects"
 
@@ -104,6 +141,14 @@ class Project(Base):
     )
     methodology_config: Mapped[dict[str, Any]] = mapped_column(
         JSONType, nullable=False, default=dict, server_default=text("'{}'")
+    )
+    logical_project_id: Mapped[str | None] = mapped_column(
+        String(128), ForeignKey("logical_projects.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    layer_kind: Mapped[str] = mapped_column(String(32), nullable=False, default="", server_default="")
+    repo_key: Mapped[str] = mapped_column(String(255), nullable=False, default="", server_default="", index=True)
+    linked_by: Mapped[str] = mapped_column(
+        String(128), nullable=False, default="default", server_default="default"
     )
     created_at: Mapped[str] = mapped_column(String(64), nullable=False)
     updated_at: Mapped[str] = mapped_column(String(64), nullable=False)
@@ -136,7 +181,7 @@ class ProjectMember(Base):
     __table_args__ = (
         UniqueConstraint("workspace_id", "project_id", "user_id", name="ux_project_members_ws_proj_user"),
         CheckConstraint(
-            "role IN ('architect','pm','backend_dev','frontend_dev','mobile_dev','qa_engineer','devops')",
+            "role IN ('architect','pm','backend_dev','frontend_dev','mobile_dev','qa_engineer','devops','analyst')",
             name="ck_project_members_role",
         ),
     )
@@ -375,7 +420,7 @@ class GraphNode(Base):
     __table_args__ = (
         CheckConstraint("type IN ('project','use_case')", name="ck_graph_nodes_type"),
         CheckConstraint(
-            "node_kind IN ('project','capability','contract','event','package','use_case','business_rule')",
+            "node_kind IN ('project','logical_project','capability','contract','event','package','use_case','business_rule')",
             name="ck_graph_nodes_kind",
         ),
         CheckConstraint("direction IN ('exposes','consumes','internal')", name="ck_graph_nodes_direction"),
@@ -414,22 +459,129 @@ class GraphEdge(Base):
     __table_args__ = (
         UniqueConstraint("workspace_id", "source", "target", "type", name="ux_graph_edges_ws_src_tgt_type"),
         CheckConstraint(
-            "type IN ('belongs_to','depends_on','triggers','cross_project_link','EXPOSES','CONSUMES','IMPLEMENTS','GOVERNED_BY','DEPENDS_ON')",
+            "type IN ('belongs_to','depends_on','triggers','cross_project_link','EXPOSES','CONSUMES','IMPLEMENTS','GOVERNED_BY','DEPENDS_ON','PART_OF')",
             name="ck_graph_edges_type",
         ),
         CheckConstraint("visibility IN ('workspace','public_org')", name="ck_graph_edges_visibility"),
     )
 
 
+class TaskLink(Base):
+    """S2S-101 / S2S-102: vínculo persistente entre una tarea local y una issue/tarjeta externa."""
+    __tablename__ = "task_links"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    workspace_id: Mapped[str] = mapped_column(
+        String(128), nullable=False, default="default", server_default="default", index=True
+    )
+    project_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    task_id: Mapped[int] = mapped_column(Integer, ForeignKey("tasks.id", ondelete="CASCADE"), nullable=False, index=True)
+    provider: Mapped[str] = mapped_column(String(64), nullable=False)
+    external_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    external_key: Mapped[str] = mapped_column(String(255), nullable=False, default="", server_default="")
+    url: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
+    title: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
+    external_status: Mapped[str] = mapped_column(String(128), nullable=False, default="", server_default="")
+    created_at: Mapped[str] = mapped_column(String(64), nullable=False)
+    updated_at: Mapped[str] = mapped_column(String(64), nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("workspace_id", "task_id", "provider", "external_id", name="ux_task_links_ws_task_prov_ext"),
+    )
+
+
+class OutboundRule(Base):
+    """S2S-101: regla por proyecto para publicar cambios de fase o avisos hacia proveedores externos."""
+    __tablename__ = "outbound_rules"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    workspace_id: Mapped[str] = mapped_column(
+        String(128), nullable=False, default="default", server_default="default", index=True
+    )
+    project_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    event: Mapped[str] = mapped_column(String(64), nullable=False)
+    provider: Mapped[str] = mapped_column(String(64), nullable=False)
+    enabled: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
+    config: Mapped[dict[str, Any]] = mapped_column(JSONType, nullable=False, default=dict, server_default=text("'{}'"))
+    created_at: Mapped[str] = mapped_column(String(64), nullable=False)
+    updated_at: Mapped[str] = mapped_column(String(64), nullable=False)
+
+
+class OutboundDelivery(Base):
+    """S2S-101: registro de envíos y reintentos de integraciones de salida (sin secretos)."""
+    __tablename__ = "outbound_deliveries"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    workspace_id: Mapped[str] = mapped_column(
+        String(128), nullable=False, default="default", server_default="default", index=True
+    )
+    project_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    task_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    rule_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    event: Mapped[str] = mapped_column(String(64), nullable=False)
+    provider: Mapped[str] = mapped_column(String(64), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="ok", server_default="ok")
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
+    detail: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
+    created_at: Mapped[str] = mapped_column(String(64), nullable=False)
+    updated_at: Mapped[str] = mapped_column(String(64), nullable=False)
+
+
+class AgentAccessLog(Base):
+    """S2S-089: auditoría en tiempo real de accesos de agentes (lecturas y escrituras, sin cuerpos ni secretos)."""
+    __tablename__ = "agent_access_logs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    project_id: Mapped[str] = mapped_column(String(128), nullable=False, default="", server_default="", index=True)
+    task_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    agent: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    client: Mapped[str] = mapped_column(String(64), nullable=False, default="", server_default="")
+    action: Mapped[str] = mapped_column(String(128), nullable=False, default="", server_default="")
+    method: Mapped[str] = mapped_column(String(16), nullable=False, default="GET", server_default="GET")
+    path: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
+    status: Mapped[int] = mapped_column(Integer, nullable=False, default=200, server_default="200")
+    ok: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
+    duration_ms: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    summary: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
+    data: Mapped[dict[str, Any]] = mapped_column(JSONType, nullable=False, default=dict, server_default=text("'{}'"))
+    created_at: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+
+
+class TaskLesson(Base):
+    """S2S-104: lecciones consolidadas e índice de búsqueda de tareas cerradas o con QA."""
+    __tablename__ = "task_lessons"
+
+    task_id: Mapped[int] = mapped_column(Integer, ForeignKey("tasks.id", ondelete="CASCADE"), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(
+        String(128), nullable=False, default="default", server_default="default", index=True
+    )
+    project_id: Mapped[str] = mapped_column(
+        String(128), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    code: Mapped[str] = mapped_column(String(64), nullable=False, default="", server_default="", index=True)
+    title: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="done", server_default="done")
+    summary: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
+    lessons: Mapped[list[Any]] = mapped_column(JSONType, nullable=False, default=list, server_default=text("'[]'"))
+    modules: Mapped[list[Any]] = mapped_column(JSONType, nullable=False, default=list, server_default=text("'[]'"))
+    updated_at: Mapped[str] = mapped_column(String(64), nullable=False)
+
+
 __all__ = [
     "Base",
     "JSONType",
     "User",
+    "LogicalProject",
     "Project",
     "ProjectMember",
     "Task",
     "TaskDep",
     "TaskLog",
+    "TaskLink",
+    "TaskLesson",
+    "OutboundRule",
+    "OutboundDelivery",
+    "AgentAccessLog",
     "TestRun",
     "QaReport",
     "Message",

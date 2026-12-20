@@ -33,6 +33,10 @@ DEFAULTS: dict[str, Any] = {
     "git_connections": [],
     # Opciones de comportamiento por conexión git {conn_id: {default_branch, auto_link_commits, publish_issues, default_repo}}
     "git_options": {},
+    # S2S-126: ruta de salida por conexión git {conn_id: {mode: system|interface|proxy, interface, proxy: {host, port,
+    # auth: none|basic|digest, user, via_interface}}}. La contraseña del proxy va en el llavero: conn_<id>_proxy_password
+    "git_egress": {},
+    "git_tls": {},  # S2S-128: certificado de confianza por conexión {conn_id: {pem, sha256, trusted_at}}
     "notifications": {"enabled": False, "questions": True, "reviews": True, "tests": True, "done": True},
     "basecamp": {"project_id": None, "vault_id": None,
                  "todoset_id": None, "lista_id": None, "sprint_todosets": {},
@@ -95,9 +99,11 @@ SECRET_KEYS = {
 
 
 def is_secret(key: str) -> bool:
-    """Claves secretas: las fijas, los tokens de las conexiones git adicionales (`conn_<id>_token`) y las
-    credenciales de los conectores de contrato OpenAPI (`openapi_<id>_<campo>`)."""
-    return key in SECRET_KEYS or (key.startswith("conn_") and key.endswith("_token")) or key.startswith("openapi_")
+    """Claves secretas: las fijas, los tokens de las conexiones git adicionales (`conn_<id>_token`), las contraseñas de
+    sus proxies (`conn_<id>_proxy_password`, S2S-126) y las credenciales de los conectores de contrato OpenAPI
+    (`openapi_<id>_<campo>`)."""
+    return (key in SECRET_KEYS or (key.startswith("conn_") and key.endswith(("_token", "_proxy_password")))
+            or key.startswith("openapi_"))
 
 # Agentes vistos (cabecera X-Orchestrator-Agent): {nombre: epoch}. Solo en memoria.
 agents_seen: dict[str, float] = {}

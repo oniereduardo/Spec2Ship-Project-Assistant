@@ -129,6 +129,7 @@ export function ConfirmProvider({ children }) {
                 </span>
               )}
             </div>
+            {shown.command != null && (
             <div
               className="mono"
               style={{
@@ -147,6 +148,7 @@ export function ConfirmProvider({ children }) {
               </span>
               {shown.command}
             </div>
+            )}
             {shown.warning && (
               <div
                 style={{

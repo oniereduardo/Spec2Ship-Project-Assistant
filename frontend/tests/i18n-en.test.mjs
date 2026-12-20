@@ -511,6 +511,8 @@ before(async () => {
     palette: await load('/src/shared/components/Palette.jsx'),
     agentModals: await load('/src/features/agents/components/AgentModals.jsx'),
     connectorModal: await load('/src/features/integrations/components/ConnectorModal.jsx'),
+    egressFields: await load('/src/features/integrations/components/EgressFields.jsx'),
+    egressUtils: await load('/src/features/integrations/utils/egress.js'),
     taskForm: await load('/src/features/kanban/components/TaskForm.jsx'),
     artifactEditor: await load('/src/features/artifacts/components/ArtifactEditor.jsx'),
     basecampModal: await load('/src/features/artifacts/components/BasecampModal.jsx'),
@@ -583,6 +585,30 @@ describe('English UI coverage across all views and components', () => {
       initialPlan: { agent: 'Claude Code', delivery: 'claude-hook', target: '/Users/dev/.claude/settings.json', already_installed: true, diff: '- "UserPromptSubmit": [...] ' },
     })],
     ['ConnectorModal', () => React.createElement(mods.connectorModal.default, { item: SAMPLE_INTEGRATIONS[0], onClose: noop, onSaved: noop })],
+    // S2S-126: ruta de salida de una conexión de GitLab (proxy Digest por la Ethernet)
+    ['ConnectorModal (GitLab, proxy route)', () => React.createElement(mods.connectorModal.default, {
+      item: {
+        id: 'gitlab-corp', provider: 'gitlab', name: 'Company GitLab', primary: false, url: 'https://gitlab.corp.test',
+        url_example: 'https://gitlab.com', fields: ['name', 'url', 'token'], configured: true, store: 'keyring', keys: [],
+        egress: { mode: 'proxy', proxy: { host: 'proxy.corp', port: 8080, auth: 'digest', user: 'ana', via_interface: 'en7', has_password: true } },
+      },
+      onClose: noop, onSaved: noop,
+    })],
+    ['EgressFields (network down, VPN warning, failed test)', () => React.createElement(mods.egressFields.default, {
+      value: mods.egressUtils.routeForm({ mode: 'interface', interface: 'en7' }),
+      onChange: noop, onPassword: noop, password: '', onTest: noop,
+      initialInterfaces: [
+        { id: 'utun4', label: 'VPN (utun4)', kind: 'vpn', up: true, ipv4: ['10.8.0.2'], ipv6: [] },
+        { id: 'en7', label: 'Ethernet', kind: 'ethernet', up: false, ipv4: [], ipv6: [] },
+      ],
+      errors: { interface: 'Network “wlan9” is not on this computer (VPN disconnected?)' },
+      testResult: { ok: false, stage: 'route', code: 'interface-down', host: 'gitlab.corp.test', port: 443, error: 'Connection “Company GitLab”, route network en7: that network is down' },
+    })],
+    ['EgressFields (route OK)', () => React.createElement(mods.egressFields.default, {
+      value: mods.egressUtils.routeForm({ mode: 'proxy', proxy: { host: 'proxy.corp', port: 3128, auth: 'none' } }),
+      onChange: noop, onPassword: noop, password: '', onTest: noop, initialInterfaces: [],
+      testResult: { ok: true, stage: 'route', host: 'gitlab.corp.test', port: 443, latency_ms: 12, local_ip: '10.0.0.4', proxy_auth: 'none', api: null },
+    })],
     ['TaskForm (edit)', () => React.createElement(mods.taskForm.default, { task: SAMPLE_TASK, projects: PROJECTS, agentsList: ['Claude Code', 'Antigravity'], defaultProject: 'demo', onClose: noop, onSaved: noop, onDeleted: noop })],
     ['ArtifactEditor (edit)', () => React.createElement(mods.artifactEditor.default, { artifact: SAMPLE_ARTIFACT, projects: PROJECTS, defaultProject: 'demo', onClose: noop, onSaved: noop })],
     ['BasecampModal', () => React.createElement(mods.basecampModal.default, { artifact: SAMPLE_ARTIFACT, onClose: noop })],
@@ -683,7 +709,7 @@ describe('English UI coverage across all views and components', () => {
     )
     assert.match(hookEn, /Remove automatic delivery/)
 
-    // 2. Disponible para agentes con perfil compatible o personalizado (custom preset)
+    // 2. Modal de agente en ES y EN (copy de comunicación actualizado)
     const customPreset = { id: 'custom', name: 'CustomBot', role: '', color: '#8B93A1', autoDelivery: null }
     const agentModalEs = extractVisibleAndAccessibleStrings(
       renderWithProviders(
@@ -697,7 +723,8 @@ describe('English UI coverage across all views and components', () => {
         { language: 'es' },
       ),
     )
-    assert.match(agentModalEs, /Disponible para agentes con perfil compatible o personalizado/)
+    assert.match(agentModalEs, /¿Cómo se comunica con Spec2Ship\?/)
+    assert.match(agentModalEs, /No recibe mensajes\. Solo aparece en el tablero y filtros\./)
 
     const agentModalEn = extractVisibleAndAccessibleStrings(
       renderWithProviders(
@@ -711,7 +738,8 @@ describe('English UI coverage across all views and components', () => {
         { language: 'en' },
       ),
     )
-    assert.match(agentModalEn, /Available for agents with a supported or custom profile/)
+    assert.match(agentModalEn, /How does it communicate with Spec2Ship\?/)
+    assert.match(agentModalEn, /Does not receive messages\. Only appears on the board and filters\./)
 
     // 3. Se hace una copia automática al día y se guardan las 14 últimas
     const backupEs = extractVisibleAndAccessibleStrings(

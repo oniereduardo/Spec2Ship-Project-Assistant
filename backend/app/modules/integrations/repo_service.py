@@ -3,20 +3,28 @@ pipelines.
 
 Cada proyecto usa su propia conexión (services/git_connections.py): la elegida en el proyecto o, si no, la que
 coincide con el servidor de su remoto. Un token solo se envía al servidor de su conexión.
+
+S2S-126: todo el tráfico hacia GitLab/GitHub (API y `git fetch`) sale por la ruta de su conexión (egress.py). Cada
+remoto se descarga con la ruta de la conexión de su servidor.
 """
 import json
+import os
 import re
 import subprocess
+import sys
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
+from pydantic import BaseModel, Field
 
+from app.modules.integrations import egress
+from app.modules.integrations import token_scopes as ts
 from app.modules.integrations import git_connections as gc
 from .repository import session
 from app.core.events import publish
@@ -122,10 +130,19 @@ def repo_status(project_id: str):
         if len(counts) == 2:
             ahead, behind = int(counts[0]), int(counts[1])
     changes = []
-    for line in _git(path, "status", "--porcelain=v1").splitlines()[:300]:
-        code, file = line[:2], line[3:]
-        kind = "untracked" if code == "??" else "staged" if code[0] not in " ?" else "modified"
-        changes.append({"code": code.strip() or code, "path": file, "kind": kind})
+    for line in _git(path, "-c", "core.quotepath=false", "status", "--porcelain=v1").splitlines()[:300]:
+        code, raw_file = line[:2], line[3:]
+        old_path = None
+        file_path = raw_file
+        if " -> " in raw_file and (code[0] in ("R", "C") or code[1] in ("R", "C")):
+            old_path, file_path = raw_file.split(" -> ", 1)
+        staged = code[0] not in (" ", "?")
+        unstaged = code[1] not in (" ", "?")
+        kind = "untracked" if code == "??" else "staged" if staged and not unstaged else "modified"
+        entry = {"code": code.strip() or code, "path": file_path, "kind": kind, "staged": staged, "unstaged": unstaged}
+        if old_path:
+            entry["old_path"] = old_path
+        changes.append(entry)
     task_codes = _task_codes(project_id)
     task_ids = _project_task_ids(project_id)
     commits = []
@@ -152,24 +169,99 @@ def repo_status(project_id: str):
             "remotes": _remotes(path), "last_fetch": last_fetch, "task_codes": task_codes}
 
 
+SSH_HELPER = Path(__file__).resolve().parents[4] / "scripts" / "egress_ssh_proxy.py"
+
+
+def _is_ssh(url: str) -> bool:
+    return url.startswith("ssh://") or bool(re.match(r"^[^/:@\s]+@[^/:\s]+:", url)) or bool(re.match(r"^[^/:\s]+:[^/]", url) and "://" not in url)
+
+
+def _ssh_env(path: str, conn_id: str, env: dict[str, str]) -> dict[str, str]:
+    """Remoto SSH por la ruta de la conexión: ProxyCommand con la pasarela (respeta el core.sshCommand del usuario)."""
+    from app.modules.integrations import egress_gateway as gw
+    if env.get("GIT_SSH") and not env.get("GIT_SSH_COMMAND"):
+        raise egress.EgressRouteError(conn_id, "ssh-client", "GIT_SSH")
+    base = env.get("GIT_SSH_COMMAND") or _git(path, "config", "--get", "core.sshCommand").strip() or "ssh"
+    if re.search(r"plink", base, re.I):
+        raise egress.EgressRouteError(conn_id, "ssh-client", base)
+    py = sys.executable.replace("\\", "/")
+    helper = str(SSH_HELPER).replace("\\", "/")
+    out = dict(env)
+    out["S2S_EGRESS_PROXY"] = gw.proxy_url(conn_id)
+    out["GIT_SSH_COMMAND"] = f'{base} -o ProxyCommand="\'{py}\' \'{helper}\' %h %p"'
+    return out
+
+
+def _fetch_plan(project_id: str) -> tuple[str, list[tuple[dict, dict | None]]]:
+    """(ruta, [(remoto, conexión)]): el remoto del proyecto con su conexión y los demás con la de su servidor."""
+    proj, conn, remote, remotes = _resolve(project_id)
+    plan = []
+    for r in remotes:
+        if conn is not None and remote is not None and r["name"] == remote["name"]:
+            plan.append((r, conn))
+        else:
+            plan.append((r, gc.resolve("", [r])[0]))
+    return proj["path"], plan
+
+
+def _raw_remote_urls(path: str) -> dict[str, str]:
+    urls: dict[str, str] = {}
+    for line in _git(path, "remote", "-v").splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and parts[0] not in urls:
+            urls[parts[0]] = parts[1]
+    return urls
+
+
 def repo_fetch(project_id: str):
-    """`git fetch --all --prune`: solo descarga referencias; no toca la copia de trabajo."""
-    path = _project_path(project_id)
-    try:
-        p = subprocess.run(["git", "-C", path, "fetch", "--all", "--prune"], capture_output=True, text=True, timeout=45,
-                           env={**__import__("os").environ, "GIT_TERMINAL_PROMPT": "0"})
-    except subprocess.TimeoutExpired:
-        raise HTTPException(504, "El servidor git no respondió en 45 s (revisa tu red: VPN, proxy o cortafuegos)")
-    if p.returncode != 0:
-        raise HTTPException(502, (p.stderr or p.stdout).strip()[-600:] or "git fetch falló")
+    """Descarga las referencias (no toca la copia de trabajo). Sin rutas de salida: `git fetch --all --prune`, como
+    siempre. Si algún remoto tiene una ruta, cada remoto se descarga por separado con la de su conexión (S2S-126)."""
+    _project_path(project_id)
+    path, plan = _fetch_plan(project_id)
+    base_env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    if not any(c and egress.uses_gateway(c["id"]) for _, c in plan):
+        try:
+            p = subprocess.run(["git", "-C", path, "fetch", "--all", "--prune"], capture_output=True, text=True,
+                               timeout=45, env=base_env)
+        except subprocess.TimeoutExpired:
+            raise HTTPException(504, "El servidor git no respondió en 45 s (revisa tu red: VPN, proxy o cortafuegos)")
+        if p.returncode != 0:
+            raise HTTPException(502, (p.stderr or p.stdout).strip()[-600:] or "git fetch falló")
+        output = (p.stderr + p.stdout).strip()
+    else:
+        urls = _raw_remote_urls(path)
+        outputs, errors = [], []
+        for r, c in plan:
+            cid = c["id"] if c else None
+            try:
+                env = egress.git_env(cid, base_env)
+                if cid and egress.uses_gateway(cid) and _is_ssh(urls.get(r["name"], "")):
+                    env = _ssh_env(path, cid, env)
+                p = subprocess.run(["git", "-C", path, "fetch", "--prune", r["name"]], capture_output=True, text=True,
+                                   timeout=45, env=env)
+            except egress.EgressRouteError as e:
+                errors.append(f"Remoto «{r['name']}»: {e.message}")
+                continue
+            except subprocess.TimeoutExpired:
+                errors.append(f"Remoto «{r['name']}»: el servidor git no respondió en 45 s")
+                continue
+            if p.returncode != 0:
+                fail = egress.last_failure(cid) if cid and egress.uses_gateway(cid) else None
+                errors.append(f"Remoto «{r['name']}»: " + (fail.message if fail else (p.stderr or p.stdout).strip()[-400:]
+                                                          or "git fetch falló"))
+            else:
+                outputs.append((p.stderr + p.stdout).strip())
+        if errors:
+            raise HTTPException(502, " · ".join(errors))
+        output = "\n".join(o for o in outputs if o)
     _cache.pop(project_id, None)
     publish("repo.fetched", {"project_id": project_id})
-    return {"ok": True, "output": (p.stderr + p.stdout).strip()[-2000:]}
+    return {"ok": True, "output": output[-2000:]}
 
 
-def _gl(base: str, token: str, path: str):
+def _gl(base: str, token: str, path: str, conn_id: str | None = None):
     req = urllib.request.Request(f"{base}/api/v4{path}", headers={"PRIVATE-TOKEN": token, "User-Agent": "ai-orchestrator"})
-    with urllib.request.urlopen(req, timeout=6) as r:
+    with egress.open_url(conn_id, req, timeout=6) as r:
         return json.loads(r.read().decode() or "null")
 
 
@@ -203,10 +295,16 @@ def _gitlab_data(project_id: str, conn: dict, remote: dict | None, refresh: bool
         return hit[1]
     pid = urllib.parse.quote(remote["path"], safe="")
     try:
-        proj = _gl(base, token, f"/projects/{pid}")
-        mrs = _gl(base, token, f"/projects/{pid}/merge_requests?state=opened&per_page=20&order_by=updated_at")
-        pipes = _gl(base, token, f"/projects/{pid}/pipelines?per_page=12")
+        proj = _gl(base, token, f"/projects/{pid}", conn["id"])
+        mrs = _gl(base, token, f"/projects/{pid}/merge_requests?state=opened&per_page=20&order_by=updated_at", conn["id"])
+        pipes = _gl(base, token, f"/projects/{pid}/pipelines?per_page=12", conn["id"])
+    except egress.EgressRouteError as e:
+        return {"configured": True, "connection": info, "error": e.message, "egress_error": e.code}
     except urllib.error.HTTPError as e:
+        if e.code == 403 and (required := ts.required_from_error(conn, e)):  # S2S-128: el permiso y dónde crearlo
+            return {"configured": True, "connection": info, "token_missing": ts.recommend(required),
+                    "token_url": ts.token_url(conn),
+                    "error": f"Al token de «{conn['name']}» le falta el permiso «{ts.recommend(required)}»"}
         msg = {401: f"El token de «{conn['name']}» no es válido o caducó",
                403: f"El token de «{conn['name']}» no tiene permiso de lectura (read_api)",
                404: f"{conn['host']} no encuentra el proyecto {remote['path']} (¿es la conexión correcta?)"}.get(
@@ -246,10 +344,10 @@ def _github_host(api: str) -> str:
     return gc.host_of("github", api)
 
 
-def _gh(api: str, token: str, path: str):
+def _gh(api: str, token: str, path: str, conn_id: str | None = None):
     req = urllib.request.Request(f"{api}{path}", headers={"Authorization": f"Bearer {token}", "User-Agent": "ai-orchestrator",
                                                            "Accept": "application/vnd.github+json"})
-    with urllib.request.urlopen(req, timeout=6) as r:
+    with egress.open_url(conn_id, req, timeout=6) as r:
         return json.loads(r.read().decode() or "null")
 
 
@@ -266,10 +364,16 @@ def _github_data(project_id: str, conn: dict, remote: dict | None, refresh: bool
         return hit[1]
     slug = remote["path"]
     try:
-        repo = _gh(api, token, f"/repos/{slug}")
-        pulls = _gh(api, token, f"/repos/{slug}/pulls?state=open&per_page=20&sort=updated&direction=desc")
-        runs = (_gh(api, token, f"/repos/{slug}/actions/runs?per_page=12") or {}).get("workflow_runs", [])
+        repo = _gh(api, token, f"/repos/{slug}", conn["id"])
+        pulls = _gh(api, token, f"/repos/{slug}/pulls?state=open&per_page=20&sort=updated&direction=desc", conn["id"])
+        runs = (_gh(api, token, f"/repos/{slug}/actions/runs?per_page=12", conn["id"]) or {}).get("workflow_runs", [])
+    except egress.EgressRouteError as e:
+        return {"configured": True, "provider": "github", "connection": info, "error": e.message, "egress_error": e.code}
     except urllib.error.HTTPError as e:
+        if e.code == 403 and (required := ts.required_from_error(conn, e)):  # S2S-128: el permiso y dónde crearlo
+            return {"configured": True, "provider": "github", "connection": info,
+                    "token_missing": ts.recommend(required), "token_url": ts.token_url(conn),
+                    "error": f"Al token de «{conn['name']}» le falta el permiso «{ts.recommend(required)}»"}
         msg = {401: f"El token de «{conn['name']}» no es válido o caducó",
                403: f"El token de «{conn['name']}» no tiene permiso de lectura del repositorio",
                404: f"{conn['host']} no encuentra el repositorio {slug} (¿es la conexión o la cuenta correcta?)"}.get(
@@ -319,3 +423,199 @@ def repo_hosting(project_id: str, refresh: bool = False):
                 "error": "El repositorio no tiene un remoto de GitLab ni de GitHub"}
     # Remoto de GitLab/GitHub sin ninguna conexión configurada para su servidor.
     return {"configured": False, "provider": provider, "connection": None, "missing_host": common["remote_host"], **common}
+
+
+# ---------------------------------------------------------------- S2S-084: diff, commit y push
+
+MAX_DIFF_CHARS = 80_000
+MAX_UNTRACKED_BYTES = 120_000
+
+
+class RepoCommitIn(BaseModel):
+    message: str = Field(..., min_length=1, max_length=4000)
+    paths: list[str] = Field(default_factory=list, max_length=500)
+
+
+class RepoPushIn(BaseModel):
+    remote: Optional[str] = Field(None, max_length=120)
+    set_upstream: bool = False
+
+
+def _only_paired_panel(request: Request, what: str) -> None:
+    from app.core import panel_session
+
+    if not panel_session.valid(request.cookies.get(panel_session.COOKIE)):
+        raise HTTPException(403, what)
+
+
+def _safe_repo_path(repo_root: str, raw_path: str) -> str:
+    """Valida que una ruta de archivo pertenezca al repositorio, sin traversal ni prefijo de opción."""
+    if not isinstance(raw_path, str):
+        raise HTTPException(400, "Ruta de archivo no válida")
+    rel = raw_path.replace("\\", "/").strip("\r\n")
+    if not rel or "\x00" in rel or rel.startswith("-") or rel.startswith("/"):
+        raise HTTPException(400, "Ruta de archivo no válida")
+    p = PurePosixPath(rel)
+    if p.is_absolute() or ".." in p.parts or "." in p.parts:
+        raise HTTPException(400, "Ruta de archivo no válida")
+    root = Path(repo_root).resolve()
+    try:
+        resolved = (root / rel).resolve()
+        resolved.relative_to(root)
+    except (OSError, ValueError):
+        raise HTTPException(400, "Ruta de archivo no válida")
+    return rel
+
+
+def repo_diff(project_id: str, path: str):
+    """Diff unificado de un archivo modificado, preparado, eliminado o nuevo (untracked)."""
+    repo_root = _project_path(project_id)
+    rel = _safe_repo_path(repo_root, path)
+    status_line = _git(repo_root, "-c", "core.quotepath=false", "status", "--porcelain=v1", "--", rel).strip()
+    is_untracked = status_line.startswith("??")
+    if is_untracked:
+        full = Path(repo_root) / rel
+        if not full.is_file():
+            return {"path": rel, "diff": "", "binary": False, "truncated": False, "untracked": True}
+        try:
+            raw = full.read_bytes()
+        except OSError:
+            raise HTTPException(400, "No se pudo leer el archivo solicitado")
+        if b"\x00" in raw[:8192]:
+            return {"path": rel, "diff": "", "binary": True, "truncated": False, "untracked": True}
+        truncated = len(raw) > MAX_UNTRACKED_BYTES
+        text = raw[:MAX_UNTRACKED_BYTES].decode("utf-8", errors="replace")
+        lines = text.splitlines()
+        header = f"--- /dev/null\n+++ b/{rel}\n@@ -0,0 +1,{len(lines)} @@\n"
+        diff_text = header + "\n".join(f"+{ln}" for ln in lines)
+        if len(diff_text) > MAX_DIFF_CHARS:
+            diff_text = diff_text[:MAX_DIFF_CHARS]
+            truncated = True
+        return {"path": rel, "diff": diff_text, "binary": False, "truncated": truncated, "untracked": True}
+
+    diff_text = _git(repo_root, "-c", "core.quotepath=false", "diff", "HEAD", "--", rel)
+    if not diff_text:
+        diff_text = _git(repo_root, "-c", "core.quotepath=false", "diff", "--cached", "--", rel)
+    if not diff_text:
+        diff_text = _git(repo_root, "-c", "core.quotepath=false", "diff", "--", rel)
+    is_binary = ("Binary files " in diff_text and " differ" in diff_text) or "GIT binary patch" in diff_text
+    truncated = len(diff_text) > MAX_DIFF_CHARS
+    if truncated:
+        diff_text = diff_text[:MAX_DIFF_CHARS]
+    return {"path": rel, "diff": "" if is_binary else diff_text, "binary": is_binary, "truncated": truncated,
+            "untracked": False}
+
+
+def repo_commit(project_id: str, body: RepoCommitIn, request: Request):
+    """Crea un commit local con los archivos seleccionados. Solo desde un navegador emparejado con el panel."""
+    _only_paired_panel(request, "Hacer commit solo se puede desde un navegador emparejado con el panel")
+    repo_root = _project_path(project_id)
+    msg = body.message.strip()
+    if not msg:
+        raise HTTPException(400, "Escribe un mensaje para el commit")
+    if not body.paths:
+        raise HTTPException(400, "Selecciona al menos un archivo para hacer commit")
+    paths = list(dict.fromkeys(_safe_repo_path(repo_root, p) for p in body.paths))
+
+    # Entorno sin ORCH_AGENT: es un commit del usuario desde el panel emparejado (git_guard lo trata como humano).
+    env = {k: v for k, v in os.environ.items() if k != "ORCH_AGENT"}
+    env["GIT_TERMINAL_PROMPT"] = "0"
+
+    try:
+        add_p = subprocess.run(["git", "-C", repo_root, "add", "-A", "--", *paths], capture_output=True, text=True,
+                               timeout=30, env=env)
+    except subprocess.TimeoutExpired:
+        raise HTTPException(504, "git add tardó demasiado")
+    if add_p.returncode != 0:
+        raise HTTPException(400, (add_p.stderr or add_p.stdout).strip()[-600:] or "No se pudieron preparar los archivos")
+
+    has_head = subprocess.run(["git", "-C", repo_root, "rev-parse", "--verify", "HEAD"], capture_output=True,
+                              text=True, timeout=10, env=env).returncode == 0
+    commit_cmd = (["git", "-C", repo_root, "commit", "--only", "-m", msg, "--", *paths]
+                  if has_head else ["git", "-C", repo_root, "commit", "-m", msg])
+    try:
+        p = subprocess.run(commit_cmd, capture_output=True, text=True, timeout=45, env=env)
+    except subprocess.TimeoutExpired:
+        raise HTTPException(504, "git commit tardó demasiado")
+    if p.returncode != 0:
+        err_txt = (p.stderr or p.stdout).strip()[-600:] or "git commit falló"
+        raise HTTPException(400, err_txt)
+
+    full_hash = _git(repo_root, "rev-parse", "HEAD").strip()
+    short_hash = _git(repo_root, "rev-parse", "--short", "HEAD").strip()
+    subject = _git(repo_root, "log", "-1", "--pretty=format:%s").strip()
+    branch = _git(repo_root, "rev-parse", "--abbrev-ref", "HEAD").strip()
+    ahead = 0
+    if _git(repo_root, "rev-parse", "--abbrev-ref", "@{u}").strip():
+        counts = _git(repo_root, "rev-list", "--left-right", "--count", "HEAD...@{u}").split()
+        if len(counts) == 2:
+            ahead = int(counts[0])
+    _cache.pop(project_id, None)
+    publish("repo.committed", {"project_id": project_id, "hash": full_hash, "short": short_hash, "branch": branch})
+    return {"ok": True, "hash": full_hash, "short": short_hash, "subject": subject, "branch": branch,
+            "files": paths, "ahead": ahead}
+
+
+def repo_push(project_id: str, body: RepoPushIn, request: Request):
+    """Sube commits locales al remoto usando las credenciales Git del equipo y la ruta egress de su conexión.
+    Nunca ejecuta force-push. Solo desde un navegador emparejado con el panel."""
+    _only_paired_panel(request, "Subir cambios al remoto solo se puede desde un navegador emparejado con el panel")
+    _project_path(project_id)
+    path, plan = _fetch_plan(project_id)
+    if not plan:
+        raise HTTPException(400, "El repositorio no tiene ningún remoto configurado")
+
+    branch = _git(path, "rev-parse", "--abbrev-ref", "HEAD").strip()
+    if not branch or branch == "HEAD":
+        raise HTTPException(400, "No se puede subir en estado detached HEAD; selecciona una rama primero")
+
+    upstream = _git(path, "rev-parse", "--abbrev-ref", "@{u}").strip() or None
+    target_remote = (body.remote or "").strip()
+    if target_remote:
+        if target_remote.startswith("-"):
+            raise HTTPException(400, "Nombre de remoto no válido")
+        chosen = next(((r, c) for r, c in plan if r["name"] == target_remote), None)
+        if chosen is None:
+            raise HTTPException(400, f"El remoto «{target_remote}» no existe en este repositorio")
+    else:
+        up_remote = upstream.split("/", 1)[0] if upstream and "/" in upstream else ""
+        chosen = next(((r, c) for r, c in plan if r["name"] == up_remote), None) or plan[0]
+
+    remote_info, conn = chosen
+    remote_name = remote_info["name"]
+    cid = conn["id"] if conn else None
+    needs_upstream = (not upstream) or body.set_upstream
+    base_env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+
+    try:
+        env = egress.git_env(cid, base_env)
+        urls = _raw_remote_urls(path)
+        if cid and egress.uses_gateway(cid) and _is_ssh(urls.get(remote_name, "")):
+            env = _ssh_env(path, cid, env)
+        if needs_upstream:
+            p = subprocess.run(["git", "-C", path, "push", "-u", remote_name, branch], capture_output=True, text=True,
+                               timeout=60, env=env)
+        else:
+            p = subprocess.run(["git", "-C", path, "push", remote_name, branch], capture_output=True, text=True,
+                               timeout=60, env=env)
+    except egress.EgressRouteError as e:
+        raise HTTPException(502, e.message)
+    except subprocess.TimeoutExpired:
+        raise HTTPException(504, "El servidor git no respondió en 60 s (revisa tu red: VPN, proxy o cortafuegos)")
+
+    if p.returncode != 0:
+        fail = egress.last_failure(cid) if cid and egress.uses_gateway(cid) else None
+        if fail:
+            raise HTTPException(502, fail.message)
+        raw_err = (p.stderr or p.stdout).strip()
+        low = raw_err.lower()
+        if "non-fast-forward" in low or "[rejected]" in low or "fetch first" in low:
+            raise HTTPException(409, "El remoto tiene cambios más nuevos (non-fast-forward). Trae e integra los cambios antes de subir.")
+        if any(k in low for k in ("authentication failed", "could not read username", "permission denied", "access denied")):
+            raise HTTPException(502, f"No se pudo autenticar con el remoto usando las credenciales Git del equipo: {raw_err[-300:]}")
+        raise HTTPException(502, raw_err[-600:] or "git push falló")
+
+    _cache.pop(project_id, None)
+    publish("repo.pushed", {"project_id": project_id, "remote": remote_name, "branch": branch})
+    return {"ok": True, "remote": remote_name, "branch": branch, "upstream": f"{remote_name}/{branch}",
+            "output": (p.stderr + p.stdout).strip()[-2000:]}

@@ -164,7 +164,7 @@ def _scan_dir_skills(dirs: list[Path], installed_slugs: set[str]) -> list[dict]:
     return found
 
 
-def _collect_import_sources() -> dict[str, list[dict]]:
+def _collect_import_sources(extra_paths: list[str] | None = None) -> dict[str, list[dict]]:
     from app.core import settings as _settings
     installed_slugs = {_slug_skill(s["name"]) for s in _scan() if s["source"] in ("global", "project")}
 
@@ -182,24 +182,47 @@ def _collect_import_sources() -> dict[str, list[dict]]:
         })
 
     projects_out: list[dict] = []
+    seen_roots: set[str] = set()
     with session() as conn:
         projs = rows(conn.execute("SELECT id, name, path, color FROM projects ORDER BY name"))
     for p in projs:
-        root = Path(p["path"])
+        root = Path(p["path"]).expanduser().resolve()
+        seen_roots.add(str(root))
         dirs = [root / sub for sub in _PROJECT_SKILL_SUBDIRS if (root / sub).is_dir()]
         skills = _scan_dir_skills(dirs, installed_slugs)
         projects_out.append({
             "id": p["id"],
             "name": p["name"],
+            "path": str(root),
             "color": p.get("color") or "#7C7CF0",
+            "skills": skills,
+        })
+
+    for raw_p in extra_paths or []:
+        rp = str(raw_p or "").strip()
+        if not rp:
+            continue
+        root = Path(rp).expanduser().resolve()
+        if not root.is_dir() or str(root) in seen_roots:
+            continue
+        seen_roots.add(str(root))
+        dirs = [root / sub for sub in _PROJECT_SKILL_SUBDIRS if (root / sub).is_dir()]
+        skills = _scan_dir_skills(dirs, installed_slugs)
+        projects_out.append({
+            "id": str(root),
+            "name": root.name,
+            "path": str(root),
+            "color": "#7C7CF0",
+            "unregistered": True,
             "skills": skills,
         })
     return {"agents": agents_out, "projects": projects_out}
 
 
-def list_skill_sources():
-    """Lista habilidades disponibles para importar desde agentes configurados y repositorios de proyectos."""
-    raw = _collect_import_sources()
+def list_skill_sources(paths: Optional[str] = None):
+    """Lista habilidades disponibles para importar desde agentes configurados y repositorios (registrados o `paths`)."""
+    extra = [p.strip() for p in (paths or "").split(",") if p.strip()]
+    raw = _collect_import_sources(extra_paths=extra)
     return {
         "agents": [
             {**a, "skills": [{k: v for k, v in s.items() if not k.startswith("_")} for s in a["skills"]]}
@@ -213,21 +236,24 @@ def list_skill_sources():
 
 
 class ImportLocalSkillsIn(BaseModel):
-    source_kind: str  # "agent" | "project"
-    source_id: str    # nombre del agente o id del proyecto
+    source_kind: str  # "agent" | "project" | "path"
+    source_id: str    # nombre del agente, id del proyecto o ruta local
     slugs: list[str] = []
     target_project: Optional[str] = None
     overwrite: bool = False
 
 
 def import_local_skills(body: ImportLocalSkillsIn):
-    raw = _collect_import_sources()
+    extra = [body.source_id] if body.source_kind in ("path", "project") and Path(body.source_id).expanduser().is_dir() else []
+    raw = _collect_import_sources(extra_paths=extra)
     if body.source_kind == "agent":
         src = next((a for a in raw["agents"] if a["name"].lower() == body.source_id.strip().lower()), None)
         label = f"agent:{src['name']}" if src else ""
-    elif body.source_kind == "project":
-        src = next((p for p in raw["projects"] if p["id"] == body.source_id.strip()), None)
-        label = f"project:{src['id']}" if src else ""
+    elif body.source_kind in ("project", "path"):
+        sid = body.source_id.strip()
+        resolved = str(Path(sid).expanduser().resolve()) if Path(sid).expanduser().exists() else sid
+        src = next((p for p in raw["projects"] if p["id"] in (sid, resolved) or p.get("path") == resolved), None)
+        label = f"project:{src['name']}" if src else ""
     else:
         raise HTTPException(400, "Origen de importación no válido")
     if not src:
@@ -489,7 +515,7 @@ def _scan() -> list[dict]:
                 "doc_path": skill_md.relative_to(ORCH_ROOT).as_posix() if str(skill_md).startswith(str(ORCH_ROOT)) else None,
             })
     lock_file = SKILLS_DIR / "skills-lock.json"
-    lock = json.loads(lock_file.read_text()).get("skills", {}) if lock_file.exists() else {}
+    lock = json.loads(lock_file.read_text(encoding="utf-8")).get("skills", {}) if lock_file.exists() else {}
     for s in out:
         s["origin"] = lock.get(s["name"], {}).get("source", "local")
     return out

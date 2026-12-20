@@ -98,6 +98,65 @@ def _popen_stdin(argv: list[str], text: str, **kw) -> bool:
         return False
 
 
+# MessageBox: OK, icono de información, encima de todo y al frente (no detrás del navegador)
+_MB_FLAGS = 0x0 | 0x40 | 0x10000 | 0x40000
+# Una ventana que alguien ve sigue abierta pasado este tiempo. Si vuelve antes, nadie la vio: no se pudo crear (0) o
+# Windows la dio por aceptada sin mostrarla (1), como en una sesión sin escritorio visible (CI, servicio).
+_MB_FAILED_WAIT = 0.5
+
+
+def _user32():
+    import ctypes
+    return ctypes.WinDLL("user32", use_last_error=True)
+
+
+def _interactive_station(user32) -> bool:
+    """¿La sesión del backend tiene un escritorio visible? (estación de ventanas con WSF_VISIBLE). Si no se sabe, sí."""
+    import ctypes
+    from ctypes import wintypes
+
+    class _Flags(ctypes.Structure):
+        _fields_ = [("fInherit", wintypes.BOOL), ("fReserved", wintypes.BOOL), ("dwFlags", wintypes.DWORD)]
+
+    try:
+        station = user32.GetProcessWindowStation()
+        flags, needed = _Flags(), wintypes.DWORD()
+        if not station or not user32.GetUserObjectInformationW(station, 1, ctypes.byref(flags), ctypes.sizeof(flags),
+                                                               ctypes.byref(needed)):  # 1 = UOI_FLAGS
+            return True
+        return bool(flags.dwFlags & 0x1)  # WSF_VISIBLE
+    except Exception:
+        return True
+
+
+def _windows_box(msg: str) -> bool:
+    """S2S-129: la ventana la abre el propio backend (user32), sin otro proceso: el código nunca va en argv, los acentos
+    llegan bien y queda encima del navegador. Antes era `powershell -Command -`, que fallaba en silencio."""
+    try:
+        user32 = _user32()
+    except (OSError, AttributeError, ImportError):
+        return False
+    if not _interactive_station(user32):
+        return False
+    title = "Spec2Ship Project Assistant"
+    result: list[int] = []
+
+    def show() -> None:
+        try:
+            box = getattr(user32, "MessageBoxTimeoutW", None)
+            if box is not None:  # no documentada pero presente desde XP: se cierra sola cuando caduca el código
+                result.append(int(box(None, msg, title, _MB_FLAGS, 0, CODE_TTL * 1000)))
+            else:
+                result.append(int(user32.MessageBoxW(None, msg, title, _MB_FLAGS)))
+        except Exception:
+            result.append(0)
+
+    t = threading.Thread(target=show, name="s2s-pair-dialog", daemon=True)
+    t.start()
+    t.join(_MB_FAILED_WAIT)
+    return t.is_alive()  # sigue abierta: alguien la está viendo
+
+
 def _dialog(code: str) -> bool:
     """Diálogo nativo sin poner el código en argv (lo leería `ps`): el texto entra por stdin."""
     msg = _message(code)
@@ -106,11 +165,8 @@ def _dialog(code: str) -> bool:
         script = ("display dialog " + json.dumps(msg, ensure_ascii=False) + ' with title "Spec2Ship Project Assistant" buttons {"OK"} '
                   'default button 1 with icon note giving up after ' + str(CODE_TTL))
         return _popen_stdin(["osascript", "-"], script)
-    if system == "Windows" and shutil.which("powershell"):
-        ps = ("Add-Type -AssemblyName PresentationFramework; [System.Windows.MessageBox]::Show("
-              + "'" + msg.replace("'", "''") + "', 'Spec2Ship Project Assistant') | Out-Null")
-        return _popen_stdin(["powershell", "-NoProfile", "-NonInteractive", "-Command", "-"], ps,
-                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    if system == "Windows":
+        return _windows_box(msg)
     if (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")) and shutil.which("zenity"):
         return _popen_stdin(["zenity", "--text-info", "--title=Spec2Ship Project Assistant", f"--timeout={CODE_TTL}"], msg)
     return False

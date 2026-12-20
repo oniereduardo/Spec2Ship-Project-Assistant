@@ -39,9 +39,26 @@ def known_names() -> list[str]:
 _last_write: dict[str, float] = {}
 
 
+def _canonical_agent_name(raw: str) -> str:
+    """Resuelve alias cortos (ej. 'Kilo' -> 'Kilo CLI') al nombre configurado para evitar tarjetas duplicadas."""
+    name = (raw or "").strip()[:60]
+    if not name:
+        return ""
+    conf_names = known_names()
+    low = name.lower()
+    for c in conf_names:
+        if c.lower() == low:
+            return c
+    # Coincidencia única por prefijo de palabra (ej. 'Kilo' <-> 'Kilo CLI', 'Freebuff' <-> 'Freebuff CLI')
+    matches = [c for c in conf_names if c.lower().startswith(low + " ") or low.startswith(c.lower() + " ")]
+    if len(matches) == 1:
+        return matches[0]
+    return name
+
+
 def touch(agent: str, project_id: Optional[str] = None) -> None:
     """Registra la conexión de un agente (como mucho una escritura cada 10 s por agente)."""
-    agent = agent.strip()[:60]
+    agent = _canonical_agent_name(agent)
     if not agent or agent == USER or agent in INTERNAL_AGENTS or time.monotonic() - _last_write.get(agent, 0) < 10:
         return
     _last_write[agent] = time.monotonic()
@@ -98,10 +115,26 @@ def _presence(age: Optional[int]) -> str:
 
 # ---------------------------------------------------------------- agentes
 def list_agents():
+    from app.modules.agents import runner as _runner
     cfg = settings.load()
     disabled = set(cfg.get("disabled_agents", []))
+    active_runs = _runner.active_runs_by_agent()
+    runner_cfg = _runner.get_runner_config()
+    runner_defaults = runner_cfg.get("defaults") or {}
+    runner_perms = runner_cfg.get("permissions") or {}
     with session() as conn:
-        seen = {r["name"]: r for r in rows(conn.execute("SELECT * FROM agents"))}
+        seen: dict[str, dict] = {}
+        for r in rows(conn.execute("SELECT * FROM agents")):
+            canon = _canonical_agent_name(r["name"]) or r["name"]
+            prev = seen.get(canon)
+            if not prev:
+                seen[canon] = {**r, "name": canon}
+            else:
+                if (r.get("last_seen") or "") > (prev.get("last_seen") or ""):
+                    prev["last_seen"] = r["last_seen"]
+                    if r.get("last_project"):
+                        prev["last_project"] = r["last_project"]
+                prev["requests"] = int(prev.get("requests") or 0) + int(r.get("requests") or 0)
         conf = {a["name"]: a for a in configured()}
         names = [n for n in dict.fromkeys(list(conf) + sorted(seen)) if n not in INTERNAL_AGENTS]
         last_handoff = row(conn.execute(
@@ -136,8 +169,18 @@ def list_agents():
             recent = rows(conn.execute(
                 "SELECT l.message, l.kind, l.level, l.created_at, l.project_id, t.code, t.id task_id FROM task_logs l "
                 "LEFT JOIN tasks t ON t.id=l.task_id WHERE l.agent=? ORDER BY l.created_at DESC, l.id DESC LIMIT 6", (name,)))
+            active_run = active_runs.get(name)
+            runner_ready = bool((runner_defaults.get(name) or {}).get("available")) and any(
+                bool((pmap or {}).get(name, {}).get("enabled"))
+                for pmap in runner_perms.values()
+                if isinstance(pmap, dict)
+            )
+            base_presence = _presence(age)
+            eff_presence = "thinking" if active_run else ("online" if (base_presence == "online" or runner_ready) else base_presence)
             out.append({
-                "name": name, "enabled": name not in disabled, "presence": _presence(age), "last_seen": s["last_seen"] if s else None,
+                "name": name, "enabled": name not in disabled, "presence": eff_presence,
+                "working": bool(active_run), "active_run": active_run, "runner_ready": runner_ready,
+                "last_seen": s["last_seen"] if s else None,
                 # S2S-108: estado para la asignación automática (activo · inactivo · deshabilitado)
                 "state": "disabled" if name in disabled else ("active" if age is not None and age < ACTIVE_WINDOW_S else "inactive"),
                 "last_seen_age_s": age, "last_project": s["last_project"] if s else None, "requests": s["requests"] if s else 0,
@@ -412,10 +455,15 @@ def patch_agent(name: str, body: AgentPatch):
     (disabled.discard if body.enabled else disabled.add)(name)
     settings.update({"disabled_agents": sorted(disabled)})
     publish("agent.updated", {"agent": name, "enabled": body.enabled})
-    moved = []
+    from app.modules.agents.assignment import reassign_from_disabled, reassign_on_enable
     if not body.enabled:  # S2S-108 · CA-07: sus tareas sin terminar pasan al agente disponible
-        from app.modules.agents.assignment import reassign_from_disabled
-        moved = [{"id": t["id"], "code": t["code"], "agent": t["agent"]} for t in reassign_from_disabled([name])]
+        reassigned = reassign_from_disabled([name])
+    else:  # Al habilitar un agente, recoge tareas retenidas en deshabilitados y las de su rol en agentes de respaldo
+        by_id = {t["id"]: t for t in reassign_from_disabled()}
+        for t in reassign_on_enable([name]):
+            by_id[t["id"]] = t
+        reassigned = list(by_id.values())
+    moved = [{"id": t["id"], "code": t["code"], "agent": t["agent"]} for t in reassigned]
     return {"name": name, "enabled": body.enabled, "reassigned": moved}
 
 
@@ -436,13 +484,20 @@ def create_message(conn, *, body: str, sender: str, recipient: str, task_id=None
     # tarea/proyecto, se heredan del mensaje citado para que la respuesta
     # aparezca también en esa conversación.
     if reply_to is not None:
-        parent = conn.execute("SELECT project_id, task_id FROM messages WHERE id=?", (reply_to,)).fetchone()
+        parent = conn.execute("SELECT project_id, task_id, recipient FROM messages WHERE id=?", (reply_to,)).fetchone()
         if not parent:
             raise HTTPException(400, "El mensaje al que respondes no existe")
         if task_id is None and parent["task_id"] is not None:
             task_id = parent["task_id"]
         if project_id is None and parent["project_id"] is not None:
             project_id = parent["project_id"]
+        # Si el mensaje original iba a cualquier agente ('*') y un agente concreto lo responde, queda asignado a ese agente
+        if parent["recipient"] == "*" and sender != USER and sender not in INTERNAL_AGENTS:
+            conn.execute(
+                "UPDATE messages SET recipient=?, read_at=COALESCE(read_at, ?), read_by=COALESCE(read_by, ?) "
+                "WHERE id=? AND recipient='*'",
+                (sender, now(), sender, reply_to),
+            )
     if task_id and not project_id:
         t = conn.execute("SELECT project_id FROM tasks WHERE id=? AND deleted_at IS NULL", (task_id,)).fetchone()
         if not t:
@@ -459,12 +514,17 @@ def create_message(conn, *, body: str, sender: str, recipient: str, task_id=None
 
 def post_message(body: MessageIn):
     from app.modules.actions.handlers_service import notify_if_closed
+    from app.modules.agents import runner as _runner
     with session() as conn:
         m = create_message(conn, **body.model_dump())
     publish("message.created", m)
     if m["recipient"] == USER and m["sender"] != USER:
         verb = "te pregunta" if m["kind"] == "question" else "te escribe"
         notify_if_closed("questions", f"{m['sender']} {verb}", m["body"])
+    elif m["sender"] == USER and m["recipient"] not in (USER, "*"):
+        run = _runner.maybe_wake_agent_for_message(m)
+        if run:
+            return {**m, "runner_run_id": run.get("id")}
     return m
 
 
@@ -525,6 +585,216 @@ def delete_message(message_id: int):
     return {"deleted": message_id}
 
 
+class MessageToTaskIn(BaseModel):
+    mode: Literal["create", "reopen", "subtask"] = "create"
+    project_id: Optional[str] = None
+    title: str = Field("", max_length=240)
+    description: str = Field("", max_length=20000)
+    priority: Literal["low", "medium", "high", "critical"] = "medium"
+    complexity: Literal["", "trivial", "low", "medium", "high", "critical"] = ""
+    required_role: str = ""
+    agent: str = ""
+    target_task_id: Optional[int] = None
+    notify_agent: bool = True
+
+
+def convert_message_to_task(message_id: int, body: MessageToTaskIn):
+    """S2S-103: convierte una orientación del chat en tarea nueva, reapertura o subtarea,
+    vincula el mensaje a la tarea y entrega la orientación con task_id y contexto S2S-099 al agente."""
+    from app.modules.tasks import service as tasks_service
+    from app.modules.projects.service import get_project_or_404
+    from app.modules.agents.assignment import auto_assign
+
+    if body.required_role:
+        tasks_service._check_role(body.required_role)
+
+    delivery_msg = None
+    event_kind = "task.created"
+    with session() as conn:
+        msg = row(conn.execute("SELECT * FROM messages WHERE id=?", (message_id,)).fetchone())
+        if not msg:
+            raise HTTPException(404, "Mensaje no existe")
+
+        clean_body = (body.description or msg.get("body") or "").strip()
+        default_title = (body.title or "").strip()
+        if not default_title and body.mode in ("create", "subtask"):
+            first_line = next((ln.strip() for ln in clean_body.splitlines() if ln.strip()), "")
+            default_title = first_line[:120] or f"Orientación del chat #{message_id}"
+
+        inferred_agent = (body.agent or "").strip()
+        if not inferred_agent:
+            if msg["recipient"] not in (USER, "*"):
+                inferred_agent = msg["recipient"]
+            elif msg["sender"] not in (USER, "*"):
+                inferred_agent = msg["sender"]
+
+        if body.mode == "create":
+            pid = (body.project_id or msg.get("project_id") or "").strip()
+            if not pid:
+                raise HTTPException(400, "Debes indicar un proyecto para crear la tarea")
+            get_project_or_404(conn, pid)
+            task_data = {
+                "project_id": pid,
+                "parent_id": None,
+                "code": "",
+                "title": default_title,
+                "description": clean_body,
+                "status": "pending",
+                "priority": body.priority,
+                "complexity": body.complexity,
+                "required_role": body.required_role,
+                "agent": inferred_agent,
+                "sprint": "",
+                "estimated_hours": None,
+                "tags": [],
+                "files": [],
+                "plan": "",
+                "task_type": "feature",
+                "prerequisites": "",
+                "technical_scope": [],
+                "acceptance_criteria": [],
+                "out_of_scope": "",
+                "validation_strategy": "",
+            }
+            task = tasks_service.insert_task(conn, task_data)
+            tasks_service.add_log(
+                conn,
+                project_id=task["project_id"],
+                task_id=task["id"],
+                kind="status",
+                agent=USER,
+                message=f"Tarea creada desde orientación del chat (mensaje #{message_id})",
+            )
+            if not task.get("agent"):
+                task = auto_assign(conn, task, actor=USER)
+            event_kind = "task.created"
+
+        elif body.mode == "reopen":
+            if not body.target_task_id:
+                raise HTTPException(400, "Debes indicar target_task_id para reabrir una tarea")
+            target = tasks_service.get_task_or_404(conn, body.target_task_id)
+            changes: dict = {}
+            if target["status"] in ("done", "blocked", "testing"):
+                changes["status"] = "in_progress" if (target.get("plan") or "").strip() else "pending"
+            if body.agent and body.agent.strip() != target.get("agent"):
+                changes["agent"] = body.agent.strip()
+            if changes:
+                task = tasks_service._patch(
+                    conn,
+                    target["id"],
+                    changes,
+                    note=f"Orientación del chat (mensaje #{message_id}): {clean_body[:200]}",
+                    agent=USER,
+                    force_reason="Reabierta desde orientación del chat",
+                )
+            else:
+                tasks_service.add_log(
+                    conn,
+                    project_id=target["project_id"],
+                    task_id=target["id"],
+                    kind="note",
+                    agent=USER,
+                    message=f"Orientación vinculada desde el chat (mensaje #{message_id}): {clean_body[:240]}",
+                )
+                task = tasks_service.get_task_or_404(conn, target["id"])
+            event_kind = "task.updated"
+
+        else:  # subtask
+            if not body.target_task_id:
+                raise HTTPException(400, "Debes indicar target_task_id para añadir una subtarea")
+            parent = tasks_service.get_task_or_404(conn, body.target_task_id)
+            sub_data = {
+                "project_id": parent["project_id"],
+                "parent_id": parent["id"],
+                "code": "",
+                "title": default_title,
+                "description": clean_body,
+                "status": "pending",
+                "priority": body.priority,
+                "complexity": body.complexity,
+                "required_role": body.required_role,
+                "agent": inferred_agent or parent.get("agent") or "",
+                "sprint": parent.get("sprint") or "",
+                "estimated_hours": None,
+                "tags": [],
+                "files": [],
+                "plan": "",
+                "task_type": "feature",
+                "prerequisites": "",
+                "technical_scope": [],
+                "acceptance_criteria": [],
+                "out_of_scope": "",
+                "validation_strategy": "",
+            }
+            task = tasks_service.insert_task(conn, sub_data)
+            tasks_service.add_log(
+                conn,
+                project_id=parent["project_id"],
+                task_id=parent["id"],
+                kind="status",
+                agent=USER,
+                message=f"Subtarea «{task['title']}» añadida desde el chat (mensaje #{message_id})",
+            )
+            event_kind = "task.created"
+
+        dest_agent = task.get("agent") or inferred_agent or "*"
+
+        # CA-02: vincular el mensaje original a la tarea resultante
+        if body.notify_agent and msg["sender"] == USER:
+            # Re-entregar la orientación en el buzón del agente destino ahora con task_id
+            conn.execute(
+                "UPDATE messages SET task_id=?, project_id=?, recipient=?, read_at=NULL, read_by=NULL WHERE id=?",
+                (task["id"], task["project_id"], dest_agent, message_id),
+            )
+        else:
+            conn.execute(
+                "UPDATE messages SET task_id=?, project_id=? WHERE id=?",
+                (task["id"], task["project_id"], message_id),
+            )
+
+        updated_msg = row(conn.execute(
+            "SELECT m.*, t.code task_code, t.title task_title FROM messages m "
+            "LEFT JOIN tasks t ON t.id=m.task_id WHERE m.id=?",
+            (message_id,),
+        ).fetchone())
+
+        # CA-03: si el mensaje original era una propuesta del agente, enviamos confirmación vinculada
+        if body.notify_agent and msg["sender"] != USER:
+            ref = task.get("code") or f"#{task['id']}"
+            verb = {"create": "Tarea creada y confirmada", "reopen": "Tarea reabierta", "subtask": "Subtarea creada"}[body.mode]
+            delivery_msg = create_message(
+                conn,
+                body=f"{verb} ({ref}): {task['title']}",
+                sender=USER,
+                recipient=dest_agent,
+                task_id=task["id"],
+                project_id=task["project_id"],
+                reply_to=message_id,
+                kind="approval",
+            )
+
+    # CA-02: entregar contexto Memory-First (S2S-099) al agente destino
+    context = None
+    if dest_agent and dest_agent not in (USER, "*"):
+        try:
+            from app.modules.memory_graph.task_context import deliver_task_context
+            context = deliver_task_context(str(task["id"]), agent=dest_agent, via="inbox", since_version="last")
+        except Exception:
+            context = None
+
+    publish(event_kind, task)
+    publish("message.updated", updated_msg)
+    if delivery_msg:
+        publish("message.created", delivery_msg)
+
+    out = {"mode": body.mode, "task": task, "message": updated_msg}
+    if delivery_msg:
+        out["delivery_message"] = delivery_msg
+    if context:
+        out["context"] = context
+    return out
+
+
 def inbox(agent: str = USER, unread: bool = True, project_id: Optional[str] = None, task_id: Optional[int] = None,
           limit: int = 50):
     """Mensajes para `agent` (incluye los dirigidos a cualquier agente si `agent` no es el usuario)."""
@@ -577,6 +847,7 @@ class ReadIn(BaseModel):
 
 
 def mark_read(body: ReadIn):
+    claim_wildcard = body.reader != USER and body.reader not in INTERNAL_AGENTS
     with session() as conn:
         if body.ids:
             marks = ",".join("?" * len(body.ids))
@@ -585,8 +856,15 @@ def mark_read(body: ReadIn):
             latest = conn.execute(f"SELECT sender, recipient, MAX(created_at) AS last_at FROM messages WHERE id IN ({marks}) "
                                   "GROUP BY sender, recipient", tuple(body.ids)).fetchall()
             ts = now()
-            n = conn.execute(f"UPDATE messages SET read_at=?, read_by=? WHERE read_at IS NULL AND id IN ({marks})",
-                             (ts, body.reader, *body.ids)).rowcount
+            if claim_wildcard:
+                n = conn.execute(
+                    f"UPDATE messages SET read_at=?, read_by=?, recipient=CASE WHEN recipient='*' THEN ? ELSE recipient END "
+                    f"WHERE read_at IS NULL AND id IN ({marks})",
+                    (ts, body.reader, body.reader, *body.ids),
+                ).rowcount
+            else:
+                n = conn.execute(f"UPDATE messages SET read_at=?, read_by=? WHERE read_at IS NULL AND id IN ({marks})",
+                                 (ts, body.reader, *body.ids)).rowcount
             for r in latest:
                 if r["recipient"] == body.reader:
                     n += conn.execute("UPDATE messages SET read_at=?, read_by=? WHERE read_at IS NULL AND sender=? "
@@ -595,8 +873,15 @@ def mark_read(body: ReadIn):
         else:
             cond = "recipient=?" if body.reader == USER else "(recipient=? OR recipient='*')"
             extra = " AND task_id=?" if body.task_id else ""
-            n = conn.execute(f"UPDATE messages SET read_at=?, read_by=? WHERE read_at IS NULL AND {cond}{extra}",
-                             (now(), body.reader, body.reader, *([body.task_id] if body.task_id else []))).rowcount
+            if claim_wildcard:
+                n = conn.execute(
+                    f"UPDATE messages SET read_at=?, read_by=?, recipient=CASE WHEN recipient='*' THEN ? ELSE recipient END "
+                    f"WHERE read_at IS NULL AND {cond}{extra}",
+                    (now(), body.reader, body.reader, body.reader, *([body.task_id] if body.task_id else [])),
+                ).rowcount
+            else:
+                n = conn.execute(f"UPDATE messages SET read_at=?, read_by=? WHERE read_at IS NULL AND {cond}{extra}",
+                                 (now(), body.reader, body.reader, *([body.task_id] if body.task_id else []))).rowcount
     if n:
         publish("message.read", {"reader": body.reader, "count": n})
     return {"marked": n}

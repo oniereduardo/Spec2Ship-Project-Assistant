@@ -14,6 +14,10 @@ router.delete("/{mid}")(_service.delete_manager)
 router.post("/{mid}/test")(_service.test_manager)
 router.post("/{mid}/sync")(_service.sync_manager)
 router.post("/{mid}/plan")(_service.plan_manager)
+router.post("/{mid}/egress/test")(_service.test_egress)
+router.post("/{mid}/tls/trust")(_service.trust_tls)
+router.post("/{mid}/tls/import")(_service.import_tls)
+router.delete("/{mid}/tls/trust")(_service.untrust_tls)
 
 
 @router.post("/{mid}/probe-endpoint")
