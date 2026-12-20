@@ -39,9 +39,26 @@ def known_names() -> list[str]:
 _last_write: dict[str, float] = {}
 
 
+def _canonical_agent_name(raw: str) -> str:
+    """Resuelve alias cortos (ej. 'Kilo' -> 'Kilo CLI') al nombre configurado para evitar tarjetas duplicadas."""
+    name = (raw or "").strip()[:60]
+    if not name:
+        return ""
+    conf_names = known_names()
+    low = name.lower()
+    for c in conf_names:
+        if c.lower() == low:
+            return c
+    # Coincidencia única por prefijo de palabra (ej. 'Kilo' <-> 'Kilo CLI', 'Freebuff' <-> 'Freebuff CLI')
+    matches = [c for c in conf_names if c.lower().startswith(low + " ") or low.startswith(c.lower() + " ")]
+    if len(matches) == 1:
+        return matches[0]
+    return name
+
+
 def touch(agent: str, project_id: Optional[str] = None) -> None:
     """Registra la conexión de un agente (como mucho una escritura cada 10 s por agente)."""
-    agent = agent.strip()[:60]
+    agent = _canonical_agent_name(agent)
     if not agent or agent == USER or agent in INTERNAL_AGENTS or time.monotonic() - _last_write.get(agent, 0) < 10:
         return
     _last_write[agent] = time.monotonic()
