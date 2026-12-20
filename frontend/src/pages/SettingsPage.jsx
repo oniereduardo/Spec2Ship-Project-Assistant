@@ -1920,17 +1920,6 @@ function AgentConfigCard({
               {(agent.roles ?? []).length === 0 && L("Sin rol definido", "No role set")}
             </div>
           </div>
-          <Icon
-            name="chevron"
-            size={15}
-            stroke={2}
-            style={{
-              color: "var(--muted)",
-              transform: open ? "rotate(180deg)" : "rotate(0deg)",
-              transition: "transform .18s ease",
-              flex: "none",
-            }}
-          />
         </button>
         {open && (
           <Btn
@@ -1944,6 +1933,31 @@ function AgentConfigCard({
             {L("Guardar", "Save")}
           </Btn>
         )}
+        <button
+          type="button"
+          onClick={toggleOpen}
+          aria-expanded={open}
+          aria-label={open ? L("Contraer", "Collapse") : L("Desplegar", "Expand")}
+          style={{
+            display: "grid",
+            placeItems: "center",
+            padding: 4,
+            borderRadius: 6,
+            background: "transparent",
+            color: "var(--muted)",
+            flex: "none",
+          }}
+        >
+          <Icon
+            name="chevron"
+            size={15}
+            stroke={2}
+            style={{
+              transform: open ? "rotate(180deg)" : "rotate(0deg)",
+              transition: "transform .18s ease",
+            }}
+          />
+        </button>
       </div>
 
       {open && (
@@ -3327,17 +3341,6 @@ function CollapsibleIntegrationCard({
               </div>
             )}
           </div>
-          <Icon
-            name="chevron"
-            size={15}
-            stroke={2}
-            style={{
-              color: "var(--muted)",
-              transform: open ? "rotate(180deg)" : "rotate(0deg)",
-              transition: "transform .18s ease",
-              flex: "none",
-            }}
-          />
         </button>
         {open && right && (
           <div
@@ -3351,6 +3354,31 @@ function CollapsibleIntegrationCard({
             {right}
           </div>
         )}
+        <button
+          type="button"
+          onClick={toggleOpen}
+          aria-expanded={open}
+          aria-label={open ? L("Contraer", "Collapse") : L("Desplegar", "Expand")}
+          style={{
+            display: "grid",
+            placeItems: "center",
+            padding: 4,
+            borderRadius: 6,
+            background: "transparent",
+            color: "var(--muted)",
+            flex: "none",
+          }}
+        >
+          <Icon
+            name="chevron"
+            size={15}
+            stroke={2}
+            style={{
+              transform: open ? "rotate(180deg)" : "rotate(0deg)",
+              transition: "transform .18s ease",
+            }}
+          />
+        </button>
       </div>
       {open && <div style={{ padding: 18 }}>{children}</div>}
     </Card>
