@@ -5,6 +5,7 @@ import { useT } from '@/core/i18n'
 import { useConfirm } from '@/shared/components/Confirm'
 import { Btn, Field, Modal, Seg, inputStyle } from '@/shared/components/Form'
 import Icon from '@/shared/components/Icons'
+import PathBrowseButton from '@/shared/components/PathBrowseButton'
 import EgressFields from './EgressFields'
 import { apiFieldErrors, routeForm, routePayload, routeSummary, validateRoute } from '../utils/egress'
 
@@ -28,14 +29,20 @@ const SECURITY_MODES = [
 const SECRET_META = {
   token: ['Token Bearer', 'Bearer token', 'password'],
   api_key: ['API Key', 'API Key', 'password'],
-  username: ['Usuario', 'Username', 'text'],
-  password: ['Contraseña', 'Password', 'password'],
-  client_id: ['Client ID', 'Client ID', 'text'],
-  client_secret: ['Client Secret', 'Client Secret', 'password'],
+  username: ['Usuario IdP', 'IdP username', 'text'],
+  password: ['Contraseña IdP', 'IdP password', 'password'],
+  client_id: ['Client ID (IdP)', 'Client ID (IdP)', 'text'],
+  client_secret: ['Client Secret (IdP)', 'Client Secret (IdP)', 'password'],
+  am_username: ['Usuario AM', 'AM username', 'text'],
+  am_password: ['Contraseña AM', 'AM password', 'password'],
+  am_client_id: ['Client ID (AM)', 'Client ID (AM)', 'text'],
+  am_client_secret: ['Client Secret (AM)', 'Client Secret (AM)', 'password'],
 }
 
-function secretsForSecurity(secType, platform) {
-  if (platform === 'wso2' || secType === 'wso2_is') return ['username', 'password', 'client_id', 'client_secret']
+const AM_SECRET_FIELDS = ['am_username', 'am_password', 'am_client_id', 'am_client_secret']
+
+function secretsForSecurity(secType) {
+  if (secType === 'wso2_is') return ['username', 'password', 'client_id', 'client_secret']
   if (secType === 'bearer') return ['token']
   if (secType === 'api_key') return ['api_key']
   if (secType === 'basic') return ['username', 'password']
@@ -100,7 +107,8 @@ function ApiManagerModal({ manager, projects, agents, onClose, onSaved }) {
     [k]: v?.target ? (v.target.type === 'checkbox' ? v.target.checked : v.target.value) : v,
   }))
   const stored = m.secrets ?? {}
-  const secFields = secretsForSecurity(f.sec_type, f.platform)
+  const idpSecFields = secretsForSecurity(f.sec_type)
+  const allowedSecFields = [...idpSecFields, ...(f.platform === 'wso2' ? AM_SECRET_FIELDS : [])]
   const hasNetwork = f.platform !== 'file' || Boolean(f.base_url.trim())
 
   const persist = async () => {
@@ -154,7 +162,7 @@ function ApiManagerModal({ manager, projects, agents, onClose, onSaved }) {
           return { title, agent: agent ?? '' }
         }),
       },
-      secrets: Object.fromEntries(Object.entries(secValues).filter(([k, v]) => v && secFields.includes(k))),
+      secrets: Object.fromEntries(Object.entries(secValues).filter(([k, v]) => v && allowedSecFields.includes(k))),
       clear_secrets: clearSec,
       ...(hasNetwork ? { egress: routePayload(route), ...(proxyPassword ? { proxy_password: proxyPassword } : {}) } : {}),
     }
@@ -205,12 +213,51 @@ function ApiManagerModal({ manager, projects, agents, onClose, onSaved }) {
   }
 
   const grid2 = { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 10 }
+  const sectionCard = {
+    border: '1px solid var(--line)',
+    borderRadius: 10,
+    padding: 12,
+    display: 'flex',
+    flexDirection: 'column',
+    gap: 10,
+    background: 'var(--bg)',
+  }
+  const renderSecretGrid = (keys) => (
+    <div style={grid2}>
+      {keys.map((k) => {
+        const [es, en, itype] = SECRET_META[k]
+        return (
+          <Field
+            key={k}
+            label={L(es, en)}
+            hint={stored[k] && !clearSec.includes(k)
+              ? <span>{L('guardado', 'stored')} · <button type="button" className="hv" onClick={() => setClearSec((c) => [...c, k])} style={{ color: '#F05252', fontSize: 11 }}>{L('quitar', 'remove')}</button></span>
+              : clearSec.includes(k) ? L('se quitará al guardar', 'will be removed on save') : null}
+          >
+            <input
+              type={itype}
+              autoComplete="off"
+              className="mono"
+              value={secValues[k] ?? ''}
+              onChange={(e) => {
+                setSecValues((o) => ({ ...o, [k]: e.target.value }))
+                setClearSec((c) => c.filter((x) => x !== k))
+              }}
+              placeholder={stored[k] ? `•••••••• ${L('(sin cambios)', '(unchanged)')}` : ''}
+              style={inputStyle}
+            />
+          </Field>
+        )
+      })}
+    </div>
+  )
+
   return (
     <Modal
       title={editing ? L(`Editar ${m.name}`, `Edit ${m.name}`) : L('Conectar API Manager o Swagger', 'Connect API Manager or Swagger')}
       kicker={L('Integrador de contratos API · Grafo Neuronal', 'API contract integrator · Neural Graph')}
       onClose={onClose}
-      width={720}
+      width={760}
       footer={<>
         <span className="mono" style={{ fontSize: 10.5, color: 'var(--muted)' }}>
           {L('Los secretos se guardan en el llavero y nunca se exponen a agentes ni UI', 'Secrets are kept in the keychain and never exposed to agents or UI')}
@@ -221,82 +268,163 @@ function ApiManagerModal({ manager, projects, agents, onClose, onSaved }) {
       </>}
     >
       <form id="apim-form" onSubmit={save} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-        <div style={grid2}>
-          <Field label={L('Proyecto', 'Project')}>
-            <select value={f.project_id} onChange={set('project_id')} style={inputStyle}>
-              <option value="">{L('elige…', 'choose…')}</option>
-              {projects.map((p) => <option key={p.id} value={p.id}>{p.name ?? p.id}</option>)}
-            </select>
-          </Field>
-          <Field label={L('Nombre', 'Name')} hint={L('opcional', 'optional')}>
-            <input value={f.name} onChange={set('name')} placeholder={L('API Manager · Proyecto', 'API Manager · Project')} style={inputStyle} />
-          </Field>
+        {/* 1. Proyecto y plataforma */}
+        <div style={sectionCard}>
+          <div>
+            <div style={{ fontSize: 12.5, fontWeight: 600 }}>{L('1. Proyecto y plataforma', '1. Project & platform')}</div>
+            <div style={{ fontSize: 11.5, color: 'var(--muted)', marginTop: 2 }}>
+              {L('Define a qué proyecto pertenece el contrato y qué plataforma lo aloja.', 'Choose which project owns this contract and where it is hosted.')}
+            </div>
+          </div>
+          <div style={grid2}>
+            <Field label={L('Proyecto', 'Project')}>
+              <select value={f.project_id} onChange={set('project_id')} style={inputStyle}>
+                <option value="">{L('elige…', 'choose…')}</option>
+                {projects.map((p) => <option key={p.id} value={p.id}>{p.name ?? p.id}</option>)}
+              </select>
+            </Field>
+            <Field label={L('Nombre', 'Name')} hint={L('opcional', 'optional')}>
+              <input value={f.name} onChange={set('name')} placeholder={L('API Manager · Proyecto', 'API Manager · Project')} style={inputStyle} />
+            </Field>
+          </div>
+          <div style={grid2}>
+            <Field group label={L('Plataforma', 'Platform')}>
+              <Seg
+                label={L('Plataforma', 'Platform')}
+                value={f.platform}
+                onChange={(val) => setF((o) => ({
+                  ...o,
+                  platform: val,
+                  sec_type: val === 'wso2' && o.sec_type === 'none' ? 'wso2_is' : o.sec_type,
+                }))}
+                options={PLATFORMS.map(([id, es, en]) => [id, L(es, en)])}
+              />
+            </Field>
+            <Field group label={L('Rol en el Grafo Neuronal', 'Neural Graph role')}>
+              <Seg
+                label={L('Rol', 'Role')}
+                value={f.graph_role}
+                onChange={set('graph_role')}
+                options={[
+                  ['consumer', L('Consumidor (Frontend/App)', 'Consumer (Frontend/App)')],
+                  ['provider', L('Proveedor (Backend)', 'Provider (Backend)')],
+                ]}
+              />
+            </Field>
+          </div>
         </div>
 
-        <div style={grid2}>
-          <Field group label={L('Plataforma', 'Platform')}>
-            <Seg
-              label={L('Plataforma', 'Platform')}
-              value={f.platform}
-              onChange={(val) => setF((o) => ({
-                ...o,
-                platform: val,
-                sec_type: val === 'wso2' && o.sec_type === 'none' ? 'wso2_is' : o.sec_type,
-              }))}
-              options={PLATFORMS.map(([id, es, en]) => [id, L(es, en)])}
-            />
-          </Field>
-          <Field group label={L('Rol en el Grafo Neuronal', 'Neural Graph role')}>
-            <Seg
-              label={L('Rol', 'Role')}
-              value={f.graph_role}
-              onChange={set('graph_role')}
-              options={[
-                ['consumer', L('Consumidor (Frontend/App)', 'Consumer (Frontend/App)')],
-                ['provider', L('Proveedor (Backend)', 'Provider (Backend)')],
-              ]}
-            />
-          </Field>
+        {/* 2. API Manager / Origen del contrato */}
+        <div style={sectionCard} data-testid="apim-source-section">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <div style={{ flex: 1, minWidth: 220 }}>
+              <div style={{ fontSize: 12.5, fontWeight: 600 }}>
+                {f.platform === 'wso2'
+                  ? L('2. WSO2 API Manager (descarga del contrato)', '2. WSO2 API Manager (contract download)')
+                  : f.platform === 'file'
+                    ? L('2. Archivo local del contrato', '2. Local contract file')
+                    : L('2. Servidor OpenAPI / API Gateway', '2. OpenAPI / API Gateway server')}
+              </div>
+              <div style={{ fontSize: 11.5, color: 'var(--muted)', marginTop: 2 }}>
+                {f.platform === 'wso2'
+                  ? L(
+                      'Configuración exclusiva del API Manager (DevPortal/Publisher) para consultar y descargar el contrato OpenAPI.',
+                      'Settings exclusively for WSO2 API Manager (DevPortal/Publisher) to query and download the OpenAPI contract.',
+                    )
+                  : L(
+                      'Ubicación del contrato OpenAPI/Swagger y URL base usada para probar endpoints en vivo.',
+                      'Location of the OpenAPI/Swagger contract and base URL used for live endpoint probes.',
+                    )}
+              </div>
+            </div>
+            {f.platform === 'wso2' && stored.dcr_client_id && (
+              <span className="mono" style={{ fontSize: 10.5, padding: '2px 7px', borderRadius: 5, background: 'rgba(47,182,124,.12)', color: '#2FB67C' }}>
+                {L('Cliente DCR guardado', 'DCR client saved')}
+              </span>
+            )}
+          </div>
+
+          {(f.platform === 'swagger_url' || f.platform === 'api_gateway') && (
+            <div style={grid2}>
+              <Field label={L('URL del contrato OpenAPI / Swagger', 'OpenAPI / Swagger spec URL')} hint="http(s)://…/v3/api-docs">
+                <input className="mono" value={f.spec_url} onChange={set('spec_url')} placeholder="https://api.example.com/v3/api-docs" style={inputStyle} />
+              </Field>
+              <Field label={L('URL base para probar endpoints', 'Base URL for live endpoint probes')} hint={L('opcional; si está vacía se infiere del contrato', 'optional; inferred from spec if empty')}>
+                <input className="mono" value={f.base_url} onChange={set('base_url')} placeholder="https://gateway.example.com/api/v1" style={inputStyle} />
+              </Field>
+            </div>
+          )}
+
+          {f.platform === 'file' && (
+            <div style={grid2}>
+              <Field label={L('Archivo del contrato', 'Contract file')} hint={L('ruta relativa al proyecto o absoluta', 'project-relative or absolute path')}>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <input className="mono" value={f.spec_file} onChange={set('spec_file')} placeholder="docs/openapi.json" style={{ ...inputStyle, flex: 1 }} />
+                  <PathBrowseButton
+                    mode="file"
+                    value={f.spec_file}
+                    projectId={f.project_id}
+                    relativeToProject={!!f.project_id}
+                    extensions={['json', 'yaml', 'yml']}
+                    onSelect={(selected) => set('spec_file')(selected)}
+                    title={L('Selecciona el archivo OpenAPI / Swagger', 'Select OpenAPI / Swagger file')}
+                  />
+                </div>
+              </Field>
+              <Field label={L('URL base para probar endpoints', 'Base URL for live endpoint probes')} hint={L('opcional', 'optional')}>
+                <input className="mono" value={f.base_url} onChange={set('base_url')} placeholder="http://localhost:8080" style={inputStyle} />
+              </Field>
+            </div>
+          )}
+
+          {f.platform === 'wso2' && (
+            <>
+              <div style={grid2}>
+                <Field label="WSO2 API Manager URL">
+                  <input className="mono" value={f.am_url} onChange={set('am_url')} placeholder="https://am.company.com" style={inputStyle} />
+                </Field>
+                <Field label="API ID">
+                  <input className="mono" value={f.api_id} onChange={set('api_id')} placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" style={inputStyle} />
+                </Field>
+                <Field label={L('Entorno (Gateway)', 'Environment (Gateway)')}>
+                  <input className="mono" value={f.environment} onChange={set('environment')} placeholder="Default" style={inputStyle} />
+                </Field>
+                <Field label={L('URL base del Gateway', 'Gateway base URL')} hint={L('opcional para pruebas en vivo', 'optional for live probes')}>
+                  <input className="mono" value={f.base_url} onChange={set('base_url')} placeholder="https://gw.company.com/api/1.0" style={inputStyle} />
+                </Field>
+              </div>
+              <div style={{ borderTop: '1px solid var(--line)', paddingTop: 10, display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <div>
+                  <div style={{ fontSize: 12, fontWeight: 600 }}>
+                    {L('Credenciales del API Manager (DevPortal / Publisher)', 'API Manager credentials (DevPortal / Publisher)')}
+                  </div>
+                  <div style={{ fontSize: 11, color: 'var(--muted)', marginTop: 2 }}>
+                    {L(
+                      'Cuenta con permiso para consultar el contrato en WSO2 AM (y registrar cliente DCR). Si queda vacío, se reutilizan las del IdP.',
+                      'Account allowed to fetch the contract in WSO2 AM (and register a DCR client). If left blank, IdP credentials are reused.',
+                    )}
+                  </div>
+                </div>
+                {renderSecretGrid(AM_SECRET_FIELDS)}
+              </div>
+            </>
+          )}
         </div>
 
-        {(f.platform === 'swagger_url' || f.platform === 'api_gateway') && (
-          <div style={grid2}>
-            <Field label={L('URL del contrato OpenAPI / Swagger', 'OpenAPI / Swagger spec URL')} hint="http(s)://…/v3/api-docs">
-              <input className="mono" value={f.spec_url} onChange={set('spec_url')} placeholder="https://api.example.com/v3/api-docs" style={inputStyle} />
-            </Field>
-            <Field label={L('URL base para probar endpoints', 'Base URL for live endpoint probes')} hint={L('opcional; si está vacía se infiere del contrato', 'optional; inferred from spec if empty')}>
-              <input className="mono" value={f.base_url} onChange={set('base_url')} placeholder="https://gateway.example.com/api/v1" style={inputStyle} />
-            </Field>
+        {/* 3. Proveedor de Identidad (IdP) y seguridad de la API */}
+        <div style={sectionCard} data-testid="apim-idp-section">
+          <div>
+            <div style={{ fontSize: 12.5, fontWeight: 600 }}>
+              {L('3. Proveedor de Identidad (IdP) y seguridad de la API', '3. Identity Provider (IdP) & API security')}
+            </div>
+            <div style={{ fontSize: 11.5, color: 'var(--muted)', marginTop: 2 }}>
+              {L(
+                'Autenticación contra el Identity Server (WSO2 IS, Keycloak, Auth0…) usada para emitir tokens y probar endpoints en vivo.',
+                'Authentication against the Identity Server (WSO2 IS, Keycloak, Auth0…) used to issue tokens and run live endpoint probes.',
+              )}
+            </div>
           </div>
-        )}
 
-        {f.platform === 'file' && (
-          <div style={grid2}>
-            <Field label={L('Archivo del contrato', 'Contract file')} hint={L('ruta relativa al proyecto o absoluta', 'project-relative or absolute path')}>
-              <input className="mono" value={f.spec_file} onChange={set('spec_file')} placeholder="docs/openapi.json" style={inputStyle} />
-            </Field>
-            <Field label={L('URL base para probar endpoints', 'Base URL for live endpoint probes')} hint={L('opcional', 'optional')}>
-              <input className="mono" value={f.base_url} onChange={set('base_url')} placeholder="http://localhost:8080" style={inputStyle} />
-            </Field>
-          </div>
-        )}
-
-        {f.platform === 'wso2' && <>
-          <div style={grid2}>
-            <Field label="WSO2 API Manager URL"><input className="mono" value={f.am_url} onChange={set('am_url')} placeholder="https://am.company.com" style={inputStyle} /></Field>
-            <Field label="WSO2 Identity Server URL" hint={L('opcional; si no, usa el API Manager', 'optional; defaults to API Manager')}><input className="mono" value={f.is_url} onChange={set('is_url')} placeholder="https://is.company.com" style={inputStyle} /></Field>
-            <Field label="API ID"><input className="mono" value={f.api_id} onChange={set('api_id')} style={inputStyle} /></Field>
-            <Field label={L('URL base del Gateway', 'Gateway base URL')} hint={L('opcional para pruebas en vivo', 'optional for live probes')}><input className="mono" value={f.base_url} onChange={set('base_url')} placeholder="https://gw.company.com/api/1.0" style={inputStyle} /></Field>
-          </div>
-          <div style={grid2}>
-            <Field label={L('Ruta de token', 'Token path')}><input className="mono" value={f.token_path} onChange={set('token_path')} style={inputStyle} /></Field>
-            <Field label="Scope"><input className="mono" value={f.w_scope} onChange={set('w_scope')} style={inputStyle} /></Field>
-            <Field label={L('Entorno', 'Environment')}><input className="mono" value={f.environment} onChange={set('environment')} style={inputStyle} /></Field>
-          </div>
-        </>}
-
-        <div style={{ border: '1px solid var(--line)', borderRadius: 9, padding: 12, display: 'flex', flexDirection: 'column', gap: 10, background: 'var(--bg)' }}>
-          <div style={{ fontSize: 12, fontWeight: 600 }}>{L('Seguridad y proveedor de identidad (IdP)', 'Security & Identity Provider (IdP)')}</div>
           <div style={grid2}>
             <Field label={L('Tipo de seguridad', 'Security type')}>
               <select value={f.sec_type} onChange={set('sec_type')} style={inputStyle}>
@@ -307,6 +435,22 @@ function ApiManagerModal({ manager, projects, agents, onClose, onSaved }) {
               <input value={f.idp_name} onChange={set('idp_name')} placeholder="WSO2 Identity Server / Keycloak" style={inputStyle} />
             </Field>
           </div>
+
+          {f.sec_type === 'wso2_is' && (
+            <>
+              <div style={grid2}>
+                <Field label="WSO2 Identity Server URL" hint={L('opcional; si está vacía usa la URL del API Manager', 'optional; defaults to API Manager URL')}>
+                  <input className="mono" value={f.is_url} onChange={set('is_url')} placeholder="https://is.company.com" style={inputStyle} />
+                </Field>
+                <Field label={L('Ruta de token', 'Token path')}>
+                  <input className="mono" value={f.token_path} onChange={set('token_path')} placeholder="/oauth2/token" style={inputStyle} />
+                </Field>
+              </div>
+              <Field label="Scope">
+                <input className="mono" value={f.w_scope} onChange={set('w_scope')} placeholder="openid apim:subscribe apim:api_view profile email" style={inputStyle} />
+              </Field>
+            </>
+          )}
 
           {(f.sec_type === 'oauth2_client_credentials' || f.sec_type === 'oauth2_password') && (
             <div style={grid2}>
@@ -330,36 +474,7 @@ function ApiManagerModal({ manager, projects, agents, onClose, onSaved }) {
             </div>
           )}
 
-          {secFields.length > 0 && (
-            <div style={grid2}>
-              {secFields.map((k) => {
-                const [es, en, itype] = SECRET_META[k]
-                return (
-                  <Field
-                    key={k}
-                    label={L(es, en)}
-                    hint={stored[k] && !clearSec.includes(k)
-                      ? <span>{L('guardado', 'stored')} · <button type="button" className="hv" onClick={() => setClearSec((c) => [...c, k])} style={{ color: '#F05252', fontSize: 11 }}>{L('quitar', 'remove')}</button></span>
-                      : clearSec.includes(k) ? L('se quitará al guardar', 'will be removed on save') : null}
-                  >
-                    <input
-                      type={itype}
-                      autoComplete="off"
-                      className="mono"
-                      value={secValues[k] ?? ''}
-                      onChange={(e) => {
-                        setSecValues((o) => ({ ...o, [k]: e.target.value }))
-                        setClearSec((c) => c.filter((x) => x !== k))
-                      }}
-                      placeholder={stored[k] ? `•••••••• ${L('(sin cambios)', '(unchanged)')}` : ''}
-                      style={inputStyle}
-                    />
-                  </Field>
-                )
-              })}
-            </div>
-          )}
-
+          {idpSecFields.length > 0 && renderSecretGrid(idpSecFields)}
         </div>
 
         {hasNetwork && (
@@ -551,6 +666,7 @@ export default function ApiManagersPanel() {
   const [expanded, setExpanded] = useState(null)
   const [probeOpen, setProbeOpen] = useState({})
   const [syncOut, setSyncOut] = useState({})
+  const [allowDcrById, setAllowDcrById] = useState({})
   const [filterProj, setFilterProj] = useState('')
 
   const projects = Array.isArray(projs) ? projs : []
@@ -580,7 +696,7 @@ export default function ApiManagersPanel() {
   const testOne = async (m) => {
     setBusyId(`test:${m.id}`)
     try {
-      const r = await api.post(`/api/api-managers/${encodeURIComponent(m.id)}/test`, {})
+      const r = await api.post(`/api/api-managers/${encodeURIComponent(m.id)}/test`, { allow_dcr: !!allowDcrById[m.id] })
       if (r.ok) {
         toast(
           L(`Conexión verificada · ${r.api?.title || m.name}`, `Connection verified · ${r.api?.title || m.name}`),
@@ -599,7 +715,10 @@ export default function ApiManagersPanel() {
   const syncOne = async (m, autoPlan = false) => {
     setBusyId(`sync:${m.id}`)
     try {
-      const r = await api.post(`/api/api-managers/${encodeURIComponent(m.id)}/sync`, { auto_plan: autoPlan })
+      const r = await api.post(`/api/api-managers/${encodeURIComponent(m.id)}/sync`, {
+        auto_plan: autoPlan,
+        allow_dcr: !!allowDcrById[m.id],
+      })
       setSyncOut((o) => ({ ...o, [m.id]: r }))
       setExpanded(m.id)
       toast(
@@ -619,7 +738,7 @@ export default function ApiManagersPanel() {
   const planOne = async (m) => {
     setBusyId(`plan:${m.id}`)
     try {
-      const r = await api.post(`/api/api-managers/${encodeURIComponent(m.id)}/plan`, {})
+      const r = await api.post(`/api/api-managers/${encodeURIComponent(m.id)}/plan`, { allow_dcr: !!allowDcrById[m.id] })
       toast(
         r.created?.length
           ? L(`${r.created.length} tareas planificadas`, `${r.created.length} tasks planned`)
@@ -728,7 +847,24 @@ export default function ApiManagersPanel() {
                     {counts ? ` · ${counts.total} endpoints (${counts.implemented} ok · ${counts.missing} ${L('pendientes', 'missing')})` : ''}
                   </div>
                 </button>
-                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                  {m.platform === 'wso2' && !m.secrets?.dcr_client_id && (
+                    <label
+                      style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11.5, color: allowDcrById[m.id] ? '#D29922' : 'var(--muted)', cursor: 'pointer', marginRight: 4 }}
+                      title={L(
+                        'Registra un cliente OAuth en WSO2 API Manager (una sola vez, guardado en el llavero) para leer APIs privadas',
+                        'Registers an OAuth client in WSO2 API Manager once (stored in keychain) to read private APIs',
+                      )}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={!!allowDcrById[m.id]}
+                        onChange={(e) => setAllowDcrById((o) => ({ ...o, [m.id]: e.target.checked }))}
+                        style={{ accentColor: '#D29922' }}
+                      />
+                      {L('Permitir registro DCR en WSO2', 'Allow WSO2 DCR registration')}
+                    </label>
+                  )}
                   <Btn type="button" loading={busyId === `test:${m.id}`} onClick={() => testOne(m)}>{L('Probar', 'Test')}</Btn>
                   <Btn primary type="button" loading={busyId === `sync:${m.id}`} onClick={() => syncOne(m, false)}>{L('Sincronizar a memoria', 'Sync to memory')}</Btn>
                   <Btn type="button" loading={busyId === `plan:${m.id}`} onClick={() => planOne(m)}>{L('Planificar', 'Plan')}</Btn>

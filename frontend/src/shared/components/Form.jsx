@@ -3,6 +3,7 @@ import { useScrollLock } from '@/shared/utils/scroll'
 import { usePresence, useReducedMotion, useShake } from '@/shared/utils/motion'
 import { useT } from '@/core/i18n'
 import Icon, { Spinner } from '@/shared/components/Icons'
+import OverlayPortal from '@/shared/components/OverlayPortal'
 
 // Piezas de formulario compartidas: ventana modal, campo con etiqueta, selector segmentado y estilos de entrada.
 
@@ -55,7 +56,7 @@ export function Modal({ title, kicker, onClose, children, footer, width = 620, l
     }
   }, [])
 
-  return (
+  const content = (
     <div
       className="modal-backdrop"
       data-panel
@@ -84,6 +85,7 @@ export function Modal({ title, kicker, onClose, children, footer, width = 620, l
       </div>
     </div>
   )
+  return typeof document === 'undefined' ? content : <OverlayPortal>{content}</OverlayPortal>
 }
 
 /** Contraseña con el «ojo» para verla mientras se escribe. El botón solo aparece si el campo tiene texto: una

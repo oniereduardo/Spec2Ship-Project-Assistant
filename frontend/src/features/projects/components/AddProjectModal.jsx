@@ -7,6 +7,7 @@ import { useT } from "@/core/i18n";
 import { PROJECT_PALETTE, home } from "@/shared/utils/util";
 import { Btn, Modal, inputStyle } from "@/shared/components/Form";
 import Icon from "@/shared/components/Icons";
+import PathBrowseButton from "@/shared/components/PathBrowseButton";
 import { ProjectIcon, StackBadges } from "@/shared/components/Shared";
 import { InsideLabel, ScanRootNotice, preselect } from "@/features/projects/components/ScanNotice";
 
@@ -194,6 +195,12 @@ export default function AddProjectModal({ projects = [], onClose, onAdded }) {
               onKeyDown={(e) => e.key === "Enter" && scan()}
               placeholder="~/dev"
               style={{ ...inputStyle, flex: 1, fontSize: 12.5 }}
+            />
+            <PathBrowseButton
+              mode="dir"
+              value={folder}
+              onSelect={(selected) => setFolder(selected)}
+              title={L("Selecciona la carpeta del proyecto", "Select project folder")}
             />
             <Btn
               type="button"

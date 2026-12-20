@@ -92,7 +92,7 @@ def agent_state(conn, name: str) -> str:
     return next((a["state"] for a in agent_states(conn) if a["name"] == name), "inactive")
 
 
-def choose_agent(conn, role: str, exclude: Iterable[str] = ()) -> tuple[Optional[str], str]:
+def choose_agent(conn, role: str, exclude: Iterable[str] = (), *, allow_any_enabled: bool = False) -> tuple[Optional[str], str]:
     """Agente al que asignar una tarea que necesita `role`, y el motivo (para el log y el aviso)."""
     exclude = set(exclude)
     cands = [a for a in agent_states(conn) if a["state"] != "disabled" and a["name"] not in exclude]
@@ -112,6 +112,11 @@ def choose_agent(conn, role: str, exclude: Iterable[str] = ()) -> tuple[Optional
     if with_role:
         a = min(with_role, key=by_load)
         return a["name"], f"no hay agentes activos; asignada al agente inactivo con el rol {role} (la verá en su siguiente turno)"
+    if allow_any_enabled and cands:
+        a = min(cands, key=by_load)
+        return a["name"], f"ningún agente habilitado tiene el rol {role}; asignada al agente disponible ({a['load']} tareas abiertas)"
+    if not cands:
+        return None, "no hay ningún agente habilitado disponible"
     return None, f"no hay ningún agente habilitado activo ni con el rol {role}"
 
 
@@ -166,7 +171,7 @@ def reassign_from_disabled(names: Optional[Iterable[str]] = None, actor: str = "
         for t in found:
             old, role = t["agent"], task_role(t)
             ref = t.get("code") or f"#{t['id']}"
-            name, reason = choose_agent(conn, role, exclude=disabled)
+            name, reason = choose_agent(conn, role, exclude=disabled, allow_any_enabled=True)
             if not name:
                 add_log(conn, project_id=t["project_id"], task_id=t["id"], kind="note", level="warn", agent=actor or SENDER,
                         message=f"{old} está deshabilitado y la tarea no se pudo reasignar: {reason}")
@@ -255,6 +260,67 @@ def assign_on_role_change(name: str, old_roles: Iterable[str], new_roles: Iterab
             ref = t.get("code") or f"#{t['id']}"
             _notify(conn, to, t, f"Te he asignado {ref} · {t['title']} ({reason}). Cuando te toque según `orch next`, "
                                  f"revisa su plan y, si está aprobado, empiézala con `orch claim {ref}`.")
+            moved.append(get_task_or_404(conn, t["id"]))
+    for t in moved:
+        publish("task.updated", t)
+    return moved
+
+
+def reassign_on_enable(names: Iterable[str], actor: str = "") -> list[dict]:
+    """Al habilitar uno o más agentes, las tareas abiertas cuyo rol cubren y que estaban sin asignar o asignadas
+    automáticamente a un agente que no tiene ese rol (por respaldo) pasan al agente recién habilitado."""
+    from app.core import settings
+    from app.core.events import publish
+    from app.modules.tasks.repository import rows, session
+    from app.modules.tasks.service import add_log, get_task_or_404
+
+    disabled = set(settings.load().get("disabled_agents", []))
+    enabled_now = [n for n in names if n and n not in disabled]
+    if not enabled_now:
+        return []
+    moved: list[dict] = []
+    with session() as conn:
+        states = {a["name"]: a for a in agent_states(conn)}
+        candidates = [states[n] for n in enabled_now if n in states]
+        if not candidates:
+            return []
+        open_tasks = rows(conn.execute(
+            "SELECT * FROM tasks WHERE parent_id IS NULL AND deleted_at IS NULL AND status!='done' ORDER BY id"
+        ))
+        for t in open_tasks:
+            role, holder = task_role(t), t.get("agent") or ""
+            matching = [a for a in candidates if role in a["roles"]]
+            if not matching or holder in {a["name"] for a in matching}:
+                continue
+            h_info = states.get(holder)
+            h_roles = set(h_info["roles"]) if h_info else set()
+            h_state = h_info["state"] if h_info else "disabled"
+            if holder and not (h_state == "disabled" or (role not in h_roles and _auto_assigned(conn, t))):
+                continue
+            target = min(matching, key=lambda a: (a["load"], a["busy"], a["name"]))
+            to = target["name"]
+            target["load"] += 1
+            reason = (
+                f"{to} habilitado con el rol {role}"
+                + (f" (la tenía {holder} como respaldo sin ese rol)" if holder and h_state != "disabled" else "")
+            )
+            conn.execute("UPDATE tasks SET agent=? WHERE id=?", (to, t["id"]))
+            if holder:
+                conn.execute(
+                    "UPDATE tasks SET agent=? WHERE parent_id=? AND agent=? AND status!='done' AND deleted_at IS NULL",
+                    (to, t["id"], holder),
+                )
+            add_log(
+                conn, project_id=t["project_id"], task_id=t["id"], kind="handoff", agent=actor or SENDER,
+                message=f"{holder or 'Sin asignar'} → {to}: {reason}",
+                data={"auto_assign": True, "from": holder, "to": to, "role": role,
+                      "reason": "agente habilitado", "files": t.get("files") or []},
+            )
+            ref = t.get("code") or f"#{t['id']}"
+            _notify(
+                conn, to, t,
+                f"Te he asignado {ref} · {t['title']} ({reason}). Revisa su estado y decide el orden con `orch next`.",
+            )
             moved.append(get_task_or_404(conn, t["id"]))
     for t in moved:
         publish("task.updated", t)

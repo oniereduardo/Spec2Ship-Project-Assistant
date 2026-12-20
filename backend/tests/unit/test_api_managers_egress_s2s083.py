@@ -302,7 +302,7 @@ def test_apim_egress_fails_closed_when_proxy_unreachable(client, proj: str) -> N
 def test_apim_tls_trust_and_egress_test_require_paired_panel(client, panel, proj: str, tmp_path: Path) -> None:
     """CA-04 / CA-05 / CA-06: Probar ruta detecta certificado no confiable, solo navegador emparejado confía y borrado limpia."""
     pytest.importorskip("cryptography")
-    from tls_pki import make_ca, make_leaf
+    from tests.unit.tls_pki import make_ca, make_leaf
 
     root = make_ca("APIM QA Root")
     leaf = make_leaf(root)
@@ -403,6 +403,7 @@ def test_wso2_does_not_substitute_private_api_with_public_anonymous_api(monkeypa
         return 401, b"{}"
 
     monkeypatch.setattr(oas, "_request", fake_req)
+    monkeypatch.setattr(oas, "_wso2_devportal_sso", lambda *a, **kw: "")
     monkeypatch.setattr(oas, "secret", lambda cid, field: {"username": "u", "password": "p"}.get(field, ""))
     cfg = {
         "source": {"kind": "wso2", "verify_tls": False},
@@ -411,3 +412,71 @@ def test_wso2_does_not_substitute_private_api_with_public_anonymous_api(monkeypa
     log: list[str] = []
     with pytest.raises(oas.OpenApiError, match="DCR"):
         oas._fetch_wso2(cfg, "cid-test", False, log, route_id="apim:cid-test")
+
+
+def test_wso2_devportal_sso_captures_split_cookie_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Flujo SSO DevPortal: sigue configs → commonauth, reconstruye P1+P2 desde cookies y descarga el Swagger privado."""
+    import http.cookiejar
+    import io
+    from app.modules.integrations import egress as eg
+    from app.modules.integrations import openapi_sync as oas
+
+    class _FakeResp(io.BytesIO):
+        def __init__(self, body: bytes, url: str):
+            super().__init__(body)
+            self._url = url
+
+        def geturl(self) -> str:
+            return self._url
+
+    def fake_open_url(conn_id, req, timeout=10, context=None, cookie_jar=None):
+        url = req.full_url
+        if url.endswith("/devportal/services/configs"):
+            html = (
+                b'<form action="https://is.demo.test/commonauth" method="post">'
+                b'<input type="text" name="usernameUserInput" value="">'
+                b'<input type="hidden" name="username" value="">'
+                b'<input type="password" name="password" value="">'
+                b'<input type="hidden" name="sessionDataKey" value="sdk-123">'
+                b"</form>"
+            )
+            return _FakeResp(html, "https://is.demo.test/authenticationendpoint/login.do")
+        if url == "https://is.demo.test/commonauth":
+            body = (req.data or b"").decode("utf-8")
+            assert "username=novabank" in body and "password=secret-pw" in body and "sessionDataKey=sdk-123" in body
+            assert isinstance(cookie_jar, http.cookiejar.CookieJar)
+            for name, val in (("WSO2_AM_TOKEN_1_Default", "part1-abc"), ("AM_ACC_TOKEN_DEFAULT_P2", "-part2-xyz")):
+                cookie_jar.set_cookie(http.cookiejar.Cookie(
+                    0, name, val, None, False, "am.demo.test", False, False,
+                    "/devportal/", True, True, None, True, None, None, {},
+                ))
+            return _FakeResp(b"<html>ok</html>", "https://am.demo.test/devportal/apis")
+        raise AssertionError(f"URL inesperada en SSO: {url}")
+
+    seen_auth: list[str] = []
+
+    def fake_req(url: str, *, method="GET", headers=None, data=None, verify=True, route_id=None):
+        auth = (headers or {}).get("Authorization", "")
+        if "/apis/private-id/swagger" in url:
+            seen_auth.append(auth)
+            if auth == "Bearer part1-abc-part2-xyz":
+                return 200, json.dumps(MINI_SPEC).encode()
+            return 401, b"{}"
+        return 401, b"{}"
+
+    monkeypatch.setattr(eg, "open_url", fake_open_url)
+    monkeypatch.setattr(oas, "_request", fake_req)
+    monkeypatch.setattr(
+        oas, "secret",
+        lambda cid, field: {"am_username": "novabank", "am_password": "secret-pw"}.get(field, ""),
+    )
+    cfg = {
+        "source": {"kind": "wso2", "verify_tls": False},
+        "wso2": {"am_url": "https://am.demo.test", "api_id": "private-id", "environment": "Default"},
+    }
+    log: list[str] = []
+    spec = oas._fetch_wso2(cfg, "cid-sso", False, log, route_id="apim:cid-sso")
+    assert spec == MINI_SPEC
+    assert "Bearer part1-abc-part2-xyz" in seen_auth
+    assert any("SSO DevPortal: ok" in line for line in log)
+    assert all("part1-abc" not in line and "part2-xyz" not in line for line in log)

@@ -412,10 +412,15 @@ def patch_agent(name: str, body: AgentPatch):
     (disabled.discard if body.enabled else disabled.add)(name)
     settings.update({"disabled_agents": sorted(disabled)})
     publish("agent.updated", {"agent": name, "enabled": body.enabled})
-    moved = []
+    from app.modules.agents.assignment import reassign_from_disabled, reassign_on_enable
     if not body.enabled:  # S2S-108 · CA-07: sus tareas sin terminar pasan al agente disponible
-        from app.modules.agents.assignment import reassign_from_disabled
-        moved = [{"id": t["id"], "code": t["code"], "agent": t["agent"]} for t in reassign_from_disabled([name])]
+        reassigned = reassign_from_disabled([name])
+    else:  # Al habilitar un agente, recoge tareas retenidas en deshabilitados y las de su rol en agentes de respaldo
+        by_id = {t["id"]: t for t in reassign_from_disabled()}
+        for t in reassign_on_enable([name]):
+            by_id[t["id"]] = t
+        reassigned = list(by_id.values())
+    moved = [{"id": t["id"], "code": t["code"], "agent": t["agent"]} for t in reassigned]
     return {"name": name, "enabled": body.enabled, "reassigned": moved}
 
 

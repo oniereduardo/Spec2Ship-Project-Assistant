@@ -110,12 +110,17 @@ def patch_settings(body: SettingsPatch, request: Request):
         patch["notifications"] = {**settings.load().get("notifications", {}), **patch["notifications"]}
     if "workspace" in patch and not Path(patch["workspace"]).expanduser().is_dir():
         raise HTTPException(400, f"No existe la carpeta {patch['workspace']}")
-    newly_disabled = set(patch.get("disabled_agents", [])) - set(settings.load().get("disabled_agents", []))
+    prev_disabled = set(settings.load().get("disabled_agents", []))
+    new_disabled = set(patch["disabled_agents"]) if "disabled_agents" in patch else prev_disabled
+    newly_disabled = new_disabled - prev_disabled
+    newly_enabled = prev_disabled - new_disabled
     cfg = settings.update(patch)
     publish("settings.updated", {k: ("***" if settings.is_secret(k) else v) for k, v in patch.items()})
-    if newly_disabled:  # S2S-108 · CA-07: sus tareas sin terminar pasan a otro agente
-        from app.modules.agents.assignment import reassign_from_disabled
-        reassign_from_disabled(newly_disabled)
+    if newly_disabled or newly_enabled:  # S2S-108 · CA-07: reasignar al deshabilitar o al reactivar un agente
+        from app.modules.agents.assignment import reassign_from_disabled, reassign_on_enable
+        reassign_from_disabled(newly_disabled if newly_disabled and not newly_enabled else None)
+        if newly_enabled:
+            reassign_on_enable(newly_enabled)
     return _for(request, cfg)
 
 

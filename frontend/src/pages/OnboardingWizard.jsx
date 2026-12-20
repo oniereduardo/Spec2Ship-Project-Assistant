@@ -10,6 +10,7 @@ import { PROJECT_PALETTE, home, tint } from '@/shared/utils/util'
 import { useScrollLock } from '@/shared/utils/scroll'
 import { usePresence, useReducedMotion } from '@/shared/utils/motion'
 import Icon from '@/shared/components/Icons'
+import PathBrowseButton from '@/shared/components/PathBrowseButton'
 import Markdown from '@/shared/components/Markdown'
 import ConnectorModal from '@/features/integrations/components/ConnectorModal'
 import { AgentModal, HookPreviewModal } from '@/features/agents/components/AgentModals'
@@ -1353,6 +1354,13 @@ export default function Onboarding({
                       }}
                     />
                   </span>
+                  <PathBrowseButton
+                    mode="dir"
+                    value={path}
+                    onSelect={(selected) => setPath(selected)}
+                    title={L("Selecciona la carpeta de proyectos", "Select projects folder")}
+                    style={{ padding: "0 14px", borderRadius: 8 }}
+                  />
                 </div>
                 <span style={{ fontSize: 12, color: "var(--muted)" }}>
                   {L(

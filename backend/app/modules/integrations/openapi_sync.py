@@ -16,6 +16,8 @@ dcr_client_secret), que se guarda para no registrar uno nuevo en cada ejecución
 from __future__ import annotations
 
 import base64
+import html as html_lib
+import http.cookiejar
 import json
 import re
 import ssl
@@ -239,7 +241,51 @@ def _wso2_tokens(cfg: dict, cid: str, verify: bool, allow_dcr: bool, log: list[s
     scopes = [s for s in dict.fromkeys([w.get("scope") or "openid apim:subscribe apim:api_view",
                                         w.get("fallback_scope") or "openid"]) if s]
     seen, t0 = set(), time.monotonic()
-    for label, host, cli, sec, u, p in clients:
+
+    def _emit(tok: str | None) -> str:
+        if tok and tok not in seen:
+            seen.add(tok)
+            return tok
+        return ""
+
+    # 1. Clientes OAuth2 contra el propio API Manager (DCR / AM)
+    am_clients = [c for c in clients if c[1] == am]
+    idp_clients = [c for c in clients if c[1] != am]
+    for group in (am_clients,):
+        for label, host, cli, sec, u, p in group:
+            for scope in scopes:
+                variants = []
+                if u and p:
+                    pw = {"grant_type": "password", "username": u, "password": p, "scope": scope}
+                    variants += [("password", pw, _basic(cli, sec)), ("password+post", {**pw, "client_id": cli, "client_secret": sec}, None)]
+                variants.append(("client_credentials", {"grant_type": "client_credentials", "scope": scope}, _basic(cli, sec)))
+                for grant, form, hdr in variants:
+                    if time.monotonic() - t0 > WSO2_BUDGET:
+                        return
+                    try:
+                        tok = _token(host + path, form, hdr, verify, log, route_id=route_id)
+                    except OpenApiError as e:
+                        log.append(f"token {label} · {grant}: {e}")
+                        break
+                    log.append(f"token {label} · {grant} · «{scope}»: {'ok' if tok else 'rechazado'}")
+                    if out := _emit(tok):
+                        yield out
+
+    # 2. Captura automática por SSO del DevPortal (am_url/devportal/services/configs → IdP commonauth → cookies de sesión)
+    sso_creds = []
+    if am_user and am_pwd:
+        sso_creds.append((am_user, am_pwd))
+    if idp_user and idp_pwd and (idp_user, idp_pwd) not in sso_creds:
+        sso_creds.append((idp_user, idp_pwd))
+    for u, p in sso_creds:
+        if time.monotonic() - t0 > WSO2_BUDGET:
+            return
+        tok = _wso2_devportal_sso(am, u, p, verify, log, route_id=route_id)
+        if out := _emit(tok):
+            yield out
+
+    # 3. Cliente OAuth2 del IdP externo (fallback si AM acepta tokens firmados por IS)
+    for label, host, cli, sec, u, p in idp_clients:
         for scope in scopes:
             variants = []
             if u and p:
@@ -255,9 +301,99 @@ def _wso2_tokens(cfg: dict, cid: str, verify: bool, allow_dcr: bool, log: list[s
                     log.append(f"token {label} · {grant}: {e}")
                     break
                 log.append(f"token {label} · {grant} · «{scope}»: {'ok' if tok else 'rechazado'}")
-                if tok and tok not in seen:
-                    seen.add(tok)
-                    yield tok
+                if out := _emit(tok):
+                    yield out
+
+
+def _parse_html_form(body: str, base_url: str) -> tuple[str, dict[str, str]]:
+    """Extrae el primer `<form action=...>` y sus `<input name=... value=...>` de una página HTML de login SSO."""
+    m = re.search(r'<form\b[^>]*action=["\']([^"\']+)["\'][^>]*>(.*?)</form>', body, re.I | re.S)
+    if not m:
+        return "", {}
+    action = urllib.parse.urljoin(base_url, html_lib.unescape(m.group(1)))
+    if not re.match(r"^https?://", action, re.I):
+        return "", {}
+    fields: dict[str, str] = {}
+    for inp in re.finditer(r"<input\b([^>]+)>", m.group(2), re.I):
+        attrs = inp.group(1)
+        nm = re.search(r'name=["\']([^"\']+)["\']', attrs, re.I)
+        if not nm:
+            continue
+        name = html_lib.unescape(nm.group(1))
+        vm = re.search(r'value=["\']([^"\']*)["\']', attrs, re.I)
+        fields[name] = html_lib.unescape(vm.group(1)) if vm else ""
+    return action, fields
+
+
+def _extract_wso2_cookie_token(cj: http.cookiejar.CookieJar) -> str:
+    """Reconstruye el Bearer token de sesión del DevPortal de WSO2 (parte 1 + parte 2 HttpOnly)."""
+    p1 = next((c.value for c in cj if c.name == "WSO2_AM_TOKEN_1_Default" and c.value), "")
+    p2 = next((c.value for c in cj if c.name == "AM_ACC_TOKEN_DEFAULT_P2" and c.value), "")
+    if p1 and p2:
+        return p1 + p2
+    p1 = next((c.value for c in cj if c.name.startswith("WSO2_AM_TOKEN_1_") and c.value), "")
+    p2 = next((c.value for c in cj if c.name.startswith("AM_ACC_TOKEN_") and c.name.endswith("_P2") and c.value), "")
+    return (p1 + p2) if (p1 and p2) else ""
+
+
+def _wso2_devportal_sso(am: str, user: str, pwd: str, verify: bool, log: list[str],
+                        *, route_id: str | None = None) -> str:
+    """Obtiene el Bearer token de sesión del DevPortal siguiendo el flujo SSO estándar de WSO2
+    (`am_url/devportal/services/configs` → formulario `commonauth` del IdP → callback en `am_url`).
+    Solo actúa cuando el IdP presenta un formulario estándar usuario/contraseña; nunca guarda ni imprime el token."""
+    cj = http.cookiejar.CookieJar()
+    ctx = None if verify else ssl._create_unverified_context()  # noqa: SLF001
+
+    def _open(url: str, *, data: bytes | None = None, headers: dict | None = None) -> tuple[str, str]:
+        hdrs = {"User-Agent": "Spec2Ship-Project-Assistant", "Accept": "text/html,application/json,*/*", **(headers or {})}
+        req = urllib.request.Request(url, data=data, method="POST" if data is not None else "GET", headers=hdrs)
+        with egress.open_url(route_id, req, timeout=TIMEOUT, context=ctx, cookie_jar=cj) as r:
+            return r.geturl(), r.read().decode("utf-8", "replace")
+
+    try:
+        url1, body1 = _open(f"{am}/devportal/services/configs")
+        if tok := _extract_wso2_cookie_token(cj):
+            log.append("SSO DevPortal: ok")
+            return tok
+        action, fields = _parse_html_form(body1, url1)
+        if not action or ("password" not in fields and "username" not in fields):
+            log.append("SSO DevPortal: sin formulario de acceso")
+            return ""
+        post_data = dict(fields)
+        post_data["username"] = user
+        if "usernameUserInput" in post_data:
+            post_data["usernameUserInput"] = user
+        post_data["password"] = pwd
+        post_data.setdefault("tocommonauth", "true")
+        url2, body2 = _open(
+            action,
+            data=urllib.parse.urlencode(post_data).encode(),
+            headers={"Content-Type": "application/x-www-form-urlencoded", "Referer": url1},
+        )
+        if tok := _extract_wso2_cookie_token(cj):
+            log.append("SSO DevPortal: ok")
+            return tok
+        # Un segundo paso opcional (p. ej. formulario auto-submit SAML o consentimiento OAuth2)
+        action2, fields2 = _parse_html_form(body2, url2)
+        if action2 and fields2 and "password" not in fields2:
+            if "consent" in fields2:
+                fields2["consent"] = "approve"
+            _open(
+                action2,
+                data=urllib.parse.urlencode(fields2).encode(),
+                headers={"Content-Type": "application/x-www-form-urlencoded", "Referer": url2},
+            )
+            if tok := _extract_wso2_cookie_token(cj):
+                log.append("SSO DevPortal: ok")
+                return tok
+        log.append("SSO DevPortal: rechazado")
+        return ""
+    except egress.EgressRouteError as e:
+        log.append(f"SSO DevPortal: {e.message}")
+        return ""
+    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError) as e:
+        log.append(f"SSO DevPortal: {getattr(e, 'reason', e)}")
+        return ""
 
 
 def _wso2_dcr(am: str, user: str, pwd: str, verify: bool, log: list[str],
@@ -322,19 +458,20 @@ def _fetch_wso2(cfg: dict, cid: str, allow_dcr: bool, log: list[str], *, route_i
         if api_id:
             dev = swagger_urls(api_id)[0]
             half = len(tok) // 2
-            tries = [(f"{dev}&accessToken={urllib.parse.quote(tok)}", {}, "DevPortal · accessToken"),
-                     (f"{dev}&accessToken={urllib.parse.quote(tok[:half])}",
-                      {"Cookie": f"AM_ACC_TOKEN_DEFAULT_P2={tok[half:]}; WSO2_AM_TOKEN_1_Default={tok[half:]}"},
-                      "DevPortal · cookie de sesión")]
-            tries += [(u, {"Authorization": f"Bearer {tok}"}, f"{urllib.parse.urlparse(u).path} · bearer") for u in swagger_urls(api_id)]
+            tries = [(u, {"Authorization": f"Bearer {tok}"}, f"{urllib.parse.urlparse(u).path} · bearer") for u in swagger_urls(api_id)]
+            tries += [(f"{dev}&accessToken={urllib.parse.quote(tok)}", {}, "DevPortal · accessToken"),
+                      (f"{dev}&accessToken={urllib.parse.quote(tok[:half])}",
+                       {"Cookie": f"AM_ACC_TOKEN_DEFAULT_P2={tok[half:]}; WSO2_AM_TOKEN_1_Default={tok[half:]}"},
+                       "DevPortal · cookie de sesión")]
             for u, h, what in tries:
                 if spec := attempt(u, h, what):
                     return spec
-        break  # un token válido basta para el descubrimiento
+        else:
+            break  # sin api_id, un token válido basta para el descubrimiento
     if api_id and (spec := attempt(swagger_urls(api_id)[0], {}, "DevPortal · anónimo")):
         return spec
     # Descubrimiento: las APIs que el usuario puede ver (útil si el id cambió al publicar una versión nueva)
-    auths = [("bearer", {"Authorization": f"Bearer {t}"}) for t in tokens[:1]] + ([("basic", {"Authorization": basic})] if basic else [])
+    auths = [("bearer", {"Authorization": f"Bearer {t}"}) for t in tokens[:2]] + ([("basic", {"Authorization": basic})] if basic else [])
     for prefix in ("devportal/v3", "publisher/v4", "publisher/v3"):
         for label, h in auths:
             try:

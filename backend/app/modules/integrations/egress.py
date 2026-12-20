@@ -11,6 +11,7 @@ otra salida.
 from __future__ import annotations
 
 import base64
+import http.cookiejar
 import re
 import ssl
 import sys
@@ -138,17 +139,25 @@ def _translate(conn_id: str, err: BaseException) -> EgressRouteError | None:
 
 
 def open_url(conn_id: str | None, req: urllib.request.Request | str, timeout: float = 10,
-             context: ssl.SSLContext | None = None) -> Any:
+             context: ssl.SSLContext | None = None,
+             cookie_jar: http.cookiejar.CookieJar | None = None) -> Any:
     """`urlopen` por la ruta de la conexión. Verifica con los certificados del sistema más el de confianza de la
-    conexión (S2S-128), salvo que se pase otro contexto."""
+    conexión (S2S-128), salvo que se pase otro contexto. Si se pasa `cookie_jar`, conserva cookies entre redirecciones."""
     if context is None and conn_id:
         context = tls_trust.context_for(conn_id)
     if not uses_gateway(conn_id):
+        if cookie_jar is not None:
+            handlers: list[urllib.request.BaseHandler] = [urllib.request.HTTPCookieProcessor(cookie_jar)]
+            if context is not None:
+                handlers.append(urllib.request.HTTPSHandler(context=context))
+            return urllib.request.build_opener(*handlers).open(req, timeout=timeout)
         if context is not None:
             return urllib.request.urlopen(req, timeout=timeout, context=context)
         return urllib.request.urlopen(req, timeout=timeout)
     assert conn_id
-    handlers: list[urllib.request.BaseHandler] = [urllib.request.ProxyHandler({}), _ToGateway(conn_id)]
+    handlers = [urllib.request.ProxyHandler({}), _ToGateway(conn_id)]
+    if cookie_jar is not None:
+        handlers.insert(0, urllib.request.HTTPCookieProcessor(cookie_jar))
     if context is not None:
         handlers.append(urllib.request.HTTPSHandler(context=context))
     try:

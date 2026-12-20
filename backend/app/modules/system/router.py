@@ -3,6 +3,7 @@ import os
 import platform
 import shutil
 import sys
+from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -137,3 +138,29 @@ def database_retry(request: Request):
         return database_switch.retry()
     except ValueError as e:
         raise HTTPException(400, str(e))
+
+
+class PickPathIn(BaseModel):
+    mode: Literal["file", "dir"] = "file"
+    initial_path: str = Field(default="", max_length=1024)
+    project_id: str = Field(default="", max_length=120)
+    relative_to_project: bool = False
+    extensions: list[str] = Field(default_factory=list, max_length=20)
+    title: str = Field(default="", max_length=120)
+
+
+@router.post("/pick-path")
+def pick_system_path(body: PickPathIn):
+    """Abre el explorador nativo del sistema operativo para elegir un archivo o carpeta local."""
+    from app.modules.system import path_picker
+    try:
+        return path_picker.pick_path(
+            mode=body.mode,
+            initial_path=body.initial_path,
+            project_id=body.project_id,
+            relative_to_project=body.relative_to_project,
+            extensions=body.extensions,
+            title=body.title,
+        )
+    except RuntimeError as e:
+        raise HTTPException(501, str(e))
