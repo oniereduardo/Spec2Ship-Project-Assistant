@@ -186,6 +186,36 @@ _AGENT_MCP_REL_PATHS: dict[str, list[str]] = {
     "copilot": [
         ".copilot/mcp-config.json",
     ],
+    "kilo": [
+        ".config/kilo/kilo.jsonc",
+    ],
+    "freebuff": [
+        ".freebuff/mcp.json",
+    ],
+    "cline": [
+        ".cline/mcp_settings.json",
+    ],
+    "roo": [
+        ".roo/mcp.json",
+    ],
+    "continue": [
+        ".continue/mcpServers/spec2ship.json",
+    ],
+    "amp": [
+        ".config/amp/settings.json",
+    ],
+    "kiro": [
+        ".kiro/settings/mcp.json",
+    ],
+    "zed": [
+        ".config/zed/settings.json",
+    ],
+    "trae": [
+        ".trae/mcp.json",
+    ],
+    "augment": [
+        ".augment/mcp.json",
+    ],
 }
 
 # Diccionario editable (monkeypatch en tests); si una familia no fue sobreescrita, se resuelve sobre Path.home() en vivo.
@@ -206,7 +236,7 @@ def _slug_mcp(name: str) -> str:
 def _agent_family(agent_name: str, delivery: str = "") -> str:
     d = (delivery or "").lower()
     n = (agent_name or "").lower()
-    for fam in ("antigravity", "claude", "opencode", "cursor", "windsurf", "gemini", "codex", "copilot"):
+    for fam in _AGENT_MCP_REL_PATHS.keys():
         if fam in d or fam in n:
             return fam
     return ""

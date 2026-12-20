@@ -358,6 +358,7 @@ export default function Onboarding({
 
   const [agentsCfg, setAgentsCfg] = useState([]);
   const [detectedAgents, setDetectedAgents] = useState({});
+  const [installedAgents, setInstalledAgents] = useState([]);
   const [autoConnectAgents, setAutoConnectAgents] = useState(true);
   const [agentModal, setAgentModal] = useState(null);
   const [hookModal, setHookModal] = useState(null);
@@ -413,7 +414,10 @@ export default function Onboarding({
     refreshIntegrations();
     api
       .get("/api/onboarding/detect-agents")
-      .then((r) => setDetectedAgents(r.detected ?? {}))
+      .then((r) => {
+        setDetectedAgents(r.detected ?? {});
+        setInstalledAgents(Array.isArray(r.installed) ? r.installed : []);
+      })
       .catch(() => {});
     api
       .get("/api/onboarding/rule-packs")
@@ -1675,10 +1679,11 @@ export default function Onboarding({
                   </span>
                 </label>
                 {(() => {
-                  const missingDetected = AGENT_PRESETS.filter(
+                  const missingDetected = installedAgents.filter(
                     (p) =>
-                      detectedAgents[p.id] &&
-                      !agentsCfg.some((a) => a.name.toLowerCase() === p.name.toLowerCase()),
+                      !agentsCfg.some(
+                        (a) => a.name.toLowerCase() === p.name.toLowerCase(),
+                      ),
                   );
                   if (!missingDetected.length) return null;
                   return (
@@ -1690,18 +1695,18 @@ export default function Onboarding({
                           await api
                             .post("/api/agents/config", {
                               name: p.name,
-                              role: p.role,
-                              roles: p.roles ?? [],
-                              color: p.color,
-                              delivery: p.autoDelivery || "manual",
+                              role: p.role || "",
+                              roles: [],
+                              color: p.color || "#8B93A1",
+                              delivery: p.delivery || "manual",
                             })
                             .catch(() => {});
                         }
                         refreshAgents();
                         toast(
                           L(
-                            `${missingDetected.length} agente${missingDetected.length === 1 ? "" : "s"} detectado${missingDetected.length === 1 ? "" : "s"} añadido${missingDetected.length === 1 ? "" : "s"}`,
-                            `${missingDetected.length} detected agent${missingDetected.length === 1 ? "" : "s"} added`,
+                            `${missingDetected.length} agente${missingDetected.length === 1 ? "" : "s"} instalado${missingDetected.length === 1 ? "" : "s"} conectado${missingDetected.length === 1 ? "" : "s"}`,
+                            `${missingDetected.length} installed agent${missingDetected.length === 1 ? "" : "s"} connected`,
                           ),
                           missingDetected.map((p) => p.name).join(", "),
                         );
@@ -1719,7 +1724,7 @@ export default function Onboarding({
                     >
                       {L(
                         `Conectar ${missingDetected.length} detectado${missingDetected.length === 1 ? "" : "s"}`,
-                        `Add ${missingDetected.length} detected`,
+                        `Connect ${missingDetected.length} detected`,
                       )}
                     </button>
                   );
@@ -1729,92 +1734,131 @@ export default function Onboarding({
                 className="scroll-shadows"
                 style={{
                   display: "grid",
-                  gridTemplateColumns: "repeat(auto-fill, minmax(210px, 1fr))",
+                  gridTemplateColumns: "repeat(auto-fill, minmax(225px, 1fr))",
                   gap: 10,
-                  maxHeight: 268,
+                  maxHeight: 280,
                   overflowY: "auto",
                   paddingRight: 4,
                   alignContent: "start",
                 }}
               >
-                {AGENT_PRESETS.filter((p) => !agentsCfg.some((a) => a.name.toLowerCase() === p.name.toLowerCase())).map((p) => {
-                  const already = false;
-                  const detected = !!detectedAgents[p.id];
-                  return (
-                    <button
-                      key={p.id}
-                      type="button"
-                      className="card hv"
-                      onClick={() => setAgentModal({ preset: p })}
-                      style={{
-                        textAlign: "left",
-                        padding: 13,
-                        borderRadius: 11,
-                        border: `1px solid ${already ? "#2FB67C" : detected ? "rgba(124,124,240,.45)" : "var(--line)"}`,
-                        background: "var(--bg)",
-                        display: "flex",
-                        flexDirection: "column",
-                        gap: 8,
-                      }}
-                    >
-                      <div
+                {installedAgents
+                  .filter(
+                    (p) =>
+                      !agentsCfg.some(
+                        (a) => a.name.toLowerCase() === p.name.toLowerCase(),
+                      ),
+                  )
+                  .map((p) => {
+                    const caps = p.capabilities || {};
+                    const compatLabel =
+                      p.compatibility === "full"
+                        ? L("Autoconfigurable", "Auto-configurable")
+                        : p.compatibility === "partial"
+                          ? L("Compatible", "Compatible")
+                          : L("Modo manual", "Manual mode");
+                    const compatColor =
+                      p.compatibility === "full"
+                        ? "#2FB67C"
+                        : p.compatibility === "partial"
+                          ? "#4C8DFF"
+                          : "#D29922";
+                    const capTags = [
+                      caps.instructions && L("Instrucciones", "Instructions"),
+                      caps.hook && "Hook",
+                      caps.mcp && "MCP",
+                      caps.runner && L("Chat en vivo", "Live chat"),
+                    ].filter(Boolean);
+                    return (
+                      <button
+                        key={p.id}
+                        type="button"
+                        className="card hv"
+                        onClick={() =>
+                          setAgentModal({
+                            preset: {
+                              id: p.id,
+                              name: p.name,
+                              role: p.role,
+                              roleEn: p.role,
+                              color: p.color,
+                              autoDelivery: p.delivery,
+                            },
+                          })
+                        }
                         style={{
+                          textAlign: "left",
+                          padding: 13,
+                          borderRadius: 11,
+                          border: "1px solid rgba(124,124,240,.42)",
+                          background: "var(--bg)",
                           display: "flex",
-                          alignItems: "center",
-                          gap: 9,
+                          flexDirection: "column",
+                          gap: 7,
                         }}
                       >
-                        <AgentAvatar name={p.name} color={p.color} size={30} />
-                        <span style={{ fontWeight: 600, flex: 1 }}>
-                          {p.name}
+                        <div
+                          style={{
+                            display: "flex",
+                            alignItems: "center",
+                            gap: 9,
+                          }}
+                        >
+                          <AgentAvatar name={p.name} color={p.color} size={30} />
+                          <div style={{ flex: 1, minWidth: 0 }}>
+                            <div className="trunc" style={{ fontWeight: 600 }}>
+                              {p.name}
+                            </div>
+                            {p.evidence && (
+                              <div
+                                className="mono trunc"
+                                style={{ fontSize: 10, color: "var(--muted)" }}
+                              >
+                                {p.evidence}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                        <span
+                          style={{
+                            fontSize: 12,
+                            color: "var(--muted)",
+                            lineHeight: 1.4,
+                            flex: 1,
+                          }}
+                        >
+                          {p.role || L("Agente detectado en tu equipo", "Agent detected on your machine")}
                         </span>
-                        {detected && !already && (
+                        <div
+                          style={{
+                            display: "flex",
+                            alignItems: "center",
+                            flexWrap: "wrap",
+                            gap: 5,
+                          }}
+                        >
                           <span
                             className="mono"
                             style={{
-                              fontSize: 9.5,
-                              padding: "1px 6px",
-                              borderRadius: 4,
-                              background: "rgba(124,124,240,.16)",
-                              color: "var(--acc)",
+                              fontSize: 10,
+                              color: compatColor,
+                              fontWeight: 600,
                             }}
                           >
-                            {L("Detectado", "Detected")}
+                            {compatLabel}
                           </span>
-                        )}
-                        {already && (
-                          <span
-                            className="mono"
-                            style={{ fontSize: 10, color: "#2FB67C" }}
-                          >
-                            ✓
-                          </span>
-                        )}
-                      </div>
-                      <span
-                        style={{
-                          fontSize: 12,
-                          color: "var(--muted)",
-                          lineHeight: 1.45,
-                          flex: 1,
-                        }}
-                      >
-                        {en ? p.roleEn : p.role}
-                      </span>
-                      <span
-                        className="mono"
-                        style={{
-                          fontSize: 10.5,
-                          color: p.autoDelivery ? "#2FB67C" : "#D29922",
-                        }}
-                      >
-                        {p.autoDelivery
-                          ? L("Entrega automática", "Automatic delivery")
-                          : L("Entrega manual", "Manual delivery")}
-                      </span>
-                    </button>
-                  );
-                })}
+                          {capTags.length > 0 && (
+                            <span
+                              className="mono trunc"
+                              style={{ fontSize: 10, color: "var(--muted)" }}
+                            >
+                              · {capTags.join(" · ")}
+                            </span>
+                          )}
+                        </div>
+                      </button>
+                    );
+                  })}
                 <button
                   type="button"
                   className="hv"

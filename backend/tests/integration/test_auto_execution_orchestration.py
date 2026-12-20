@@ -314,3 +314,18 @@ def test_chat_message_auto_wakes_enabled_agent_and_posts_reply(client, project):
     assert "Respuesta auto: Hola agente, revisa el estado" in reply["body"]
     assert reply["kind"] == "answer"
 
+
+def test_onboarding_detect_agents_returns_installed_with_capabilities(client):
+    r = client.get("/api/onboarding/detect-agents")
+    assert r.status_code == 200, r.text
+    data = r.json()
+    assert isinstance(data.get("detected"), dict)
+    assert isinstance(data.get("installed"), list)
+    # Catálogo ampliado presente en detección
+    for key in ("claude", "antigravity", "opencode", "cursor", "windsurf", "copilot", "kilo", "freebuff", "aider", "cline", "roo", "continue", "amp", "goose", "zed", "kiro", "augment", "trae"):
+        assert key in data["detected"]
+    for item in data["installed"]:
+        assert item["name"] and item["evidence"]
+        assert item["compatibility"] in ("full", "partial", "manual")
+        assert set(item["capabilities"].keys()) == {"instructions", "hook", "mcp", "runner"}
+

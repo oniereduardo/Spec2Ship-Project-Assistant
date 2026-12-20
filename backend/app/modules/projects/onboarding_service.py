@@ -81,18 +81,127 @@ def slugify(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-") or "project"
 
 
+def _installed_vscode_extensions(home: Path) -> set[str]:
+    """Devuelve prefijos en minúsculas de extensiones instaladas en VS Code / Cursor / Windsurf."""
+    found: set[str] = set()
+    for base in (home / ".vscode" / "extensions", home / ".cursor" / "extensions", home / ".windsurf" / "extensions"):
+        if not base.is_dir():
+            continue
+        try:
+            for entry in base.iterdir():
+                if entry.is_dir():
+                    found.add(entry.name.lower())
+        except OSError:
+            continue
+    return found
+
+
+def _has_vscode_ext(installed_exts: set[str], ext_id: str) -> bool:
+    prefix = ext_id.lower() + "-"
+    return any(name == ext_id.lower() or name.startswith(prefix) for name in installed_exts)
+
+
 def detect_agents():
-    """Detecta qué herramientas de agentes están instaladas en el equipo para preseleccionarlas en el onboarding."""
+    """Escanea el sistema operativo real (binarios, apps, carpetas y extensiones IDE) para listar
+    únicamente los agentes instalados en este ordenador junto con sus capacidades reales en Spec2Ship."""
+    from app.modules.agents import profiles as agent_profiles
+    from app.modules.agents.runner import _augmented_path
+    from app.modules.integrations import mcps_service
+
     home = Path.home()
-    checks = {
-        "claude": bool(shutil.which("claude") or (home / ".claude").exists()),
-        "antigravity": bool((home / ".gemini").exists() or shutil.which("agy")),
-        "opencode": bool(shutil.which("opencode") or (home / ".config" / "opencode").exists()),
-        "copilot": bool(shutil.which("copilot") or shutil.which("gh") or (home / ".copilot").exists()),
-        "codex": bool(shutil.which("codex") or (home / ".codex").exists()),
-        "cursor": bool(shutil.which("cursor") or (home / ".cursor").exists()),
-    }
-    return {"detected": checks}
+    search_path = _augmented_path()
+    installed_exts = _installed_vscode_extensions(home)
+    app_dirs = [Path("/Applications"), home / "Applications"]
+    all_profs = agent_profiles.all_profiles()
+
+    checks: dict[str, bool] = {}
+    installed: list[dict] = []
+    seen_profiles: set[str] = set()
+
+    def _capabilities(name: str, prof: dict | None) -> tuple[dict[str, bool], str]:
+        delivery = (prof or {}).get("id") or "manual"
+        caps = {
+            "instructions": bool((prof or {}).get("instructions_file")),
+            "hook": bool((prof or {}).get("hook_file") and (prof or {}).get("hook_strategy") not in (None, "", "none")),
+            "mcp": bool(mcps_service._agent_family(name, delivery)),
+            "runner": bool(agent_profiles.default_runner_command(name)),
+        }
+        if caps["instructions"] and (caps["hook"] or caps["mcp"]):
+            compat = "full"
+        elif any(caps.values()):
+            compat = "partial"
+        else:
+            compat = "manual"
+        return caps, compat
+
+    for spec in agent_profiles.SYSTEM_DETECTION_SPECS:
+        key = spec["key"]
+        pid = spec["profile_id"]
+        prof = all_profs.get(pid)
+        seen_profiles.add(pid)
+        evidence = ""
+
+        for b in spec.get("bins") or []:
+            if shutil.which(b, path=search_path):
+                evidence = f"CLI {b}"
+                break
+        if not evidence:
+            for app_name in spec.get("apps") or []:
+                if any((d / app_name).exists() for d in app_dirs):
+                    evidence = app_name
+                    break
+        if not evidence:
+            for ext in spec.get("vscode_exts") or []:
+                if _has_vscode_ext(installed_exts, ext):
+                    evidence = f"Extensión {ext}"
+                    break
+        if not evidence:
+            for rel in spec.get("paths") or []:
+                if Path(rel).expanduser().exists():
+                    evidence = rel
+                    break
+
+        found = bool(evidence)
+        checks[key] = found
+        if found and prof:
+            caps, compat = _capabilities(prof["name"], prof)
+            installed.append({
+                "id": key,
+                "profile_id": pid,
+                "name": prof["name"],
+                "role": prof.get("role") or "",
+                "color": prof.get("color") or "#8B93A1",
+                "delivery": pid,
+                "evidence": evidence,
+                "capabilities": caps,
+                "compatibility": compat,
+            })
+
+    # Perfiles personalizados en ~/.ai-orchestrator/agents/*.json detectables en disco
+    for pid, prof in all_profs.items():
+        if pid in seen_profiles:
+            continue
+        evidence = ""
+        for rel in prof.get("detect_files") or []:
+            if Path(rel).expanduser().exists():
+                evidence = rel
+                break
+        if evidence:
+            checks[pid] = True
+            caps, compat = _capabilities(prof["name"], prof)
+            installed.append({
+                "id": pid,
+                "profile_id": pid,
+                "name": prof["name"],
+                "role": prof.get("role") or "",
+                "color": prof.get("color") or "#8B93A1",
+                "delivery": pid,
+                "evidence": evidence,
+                "capabilities": caps,
+                "compatibility": compat,
+            })
+
+    return {"detected": checks, "installed": installed}
 
 
 def _owner(path: Path, registered: dict[str, dict]) -> dict | None:
