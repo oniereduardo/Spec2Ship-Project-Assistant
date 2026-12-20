@@ -30,7 +30,10 @@ from app.core.config import PROJECTS_DIR
 from app.core import secrets
 from app.modules.integrations import egress
 from app.modules.memory_graph import sync as graph_sync
-SECRET_FIELDS = ("token", "api_key", "username", "password", "client_id", "client_secret")
+SECRET_FIELDS = (
+    "token", "api_key", "username", "password", "client_id", "client_secret",
+    "am_username", "am_password", "am_client_id", "am_client_secret",
+)
 DCR_FIELDS = ("dcr_client_id", "dcr_client_secret")
 EGRESS_SECRET_FIELDS = ("proxy_password",)
 METHODS = ("get", "post", "put", "patch", "delete")
@@ -206,35 +209,41 @@ def _fetch_file(cfg: dict, root: Path) -> dict:
 
 def _wso2_tokens(cfg: dict, cid: str, verify: bool, allow_dcr: bool, log: list[str],
                  *, route_id: str | None = None):
-    """Tokens de WSO2, en el orden en que solían funcionar: cliente DCR y cliente configurado contra el API Manager,
-    cliente configurado contra el Identity Server; con el scope principal y el de reserva; grant password (cliente
-    en cabecera o en el cuerpo) y client_credentials. Generador: se detiene en cuanto un token sirve."""
+    """Tokens de WSO2, en el orden en que solían funcionar: cliente DCR y cliente del API Manager contra `am_url`,
+    cliente del IdP contra `is_url`; con el scope principal y el de reserva; grant password (cliente en cabecera o en
+    el cuerpo) y client_credentials. Generador: se detiene en cuanto un token sirve."""
     w = cfg.get("wso2") or {}
     am, is_ = (w.get("am_url") or "").rstrip("/"), (w.get("is_url") or w.get("am_url") or "").rstrip("/")
     path = w.get("token_path") or "/oauth2/token"
-    user, pwd = secret(cid, "username"), secret(cid, "password")
+    am_user = secret(cid, "am_username") or secret(cid, "username")
+    am_pwd = secret(cid, "am_password") or secret(cid, "password")
+    idp_user = secret(cid, "username") or am_user
+    idp_pwd = secret(cid, "password") or am_pwd
     clients = []
     dcr = (secret(cid, "dcr_client_id"), secret(cid, "dcr_client_secret"))
-    if not all(dcr) and allow_dcr and user and pwd:
-        dcr = _wso2_dcr(am, user, pwd, verify, log, route_id=route_id)
+    if not all(dcr) and allow_dcr and am_user and am_pwd:
+        dcr = _wso2_dcr(am, am_user, am_pwd, verify, log, route_id=route_id)
         if all(dcr):
             secrets.put(secret_key(cid, "dcr_client_id"), dcr[0])
             secrets.put(secret_key(cid, "dcr_client_secret"), dcr[1])
     if all(dcr):
-        clients.append(("cliente DCR", am, *dcr))
-    conf = (secret(cid, "client_id"), secret(cid, "client_secret"))
-    if all(conf):
-        clients.append(("cliente configurado", am, *conf))
-        if is_ != am:
-            clients.append(("cliente configurado (IS)", is_, *conf))
+        clients.append(("cliente DCR", am, *dcr, am_user, am_pwd))
+    am_conf = (secret(cid, "am_client_id"), secret(cid, "am_client_secret"))
+    idp_conf = (secret(cid, "client_id"), secret(cid, "client_secret"))
+    if all(am_conf):
+        clients.append(("cliente AM", am, *am_conf, am_user, am_pwd))
+    elif all(idp_conf):
+        clients.append(("cliente configurado", am, *idp_conf, am_user, am_pwd))
+    if all(idp_conf) and is_ != am:
+        clients.append(("cliente IdP (IS)", is_, *idp_conf, idp_user, idp_pwd))
     scopes = [s for s in dict.fromkeys([w.get("scope") or "openid apim:subscribe apim:api_view",
                                         w.get("fallback_scope") or "openid"]) if s]
     seen, t0 = set(), time.monotonic()
-    for label, host, cli, sec in clients:
+    for label, host, cli, sec, u, p in clients:
         for scope in scopes:
             variants = []
-            if user and pwd:
-                pw = {"grant_type": "password", "username": user, "password": pwd, "scope": scope}
+            if u and p:
+                pw = {"grant_type": "password", "username": u, "password": p, "scope": scope}
                 variants += [("password", pw, _basic(cli, sec)), ("password+post", {**pw, "client_id": cli, "client_secret": sec}, None)]
             variants.append(("client_credentials", {"grant_type": "client_credentials", "scope": scope}, _basic(cli, sec)))
             for grant, form, hdr in variants:
@@ -277,7 +286,8 @@ def _fetch_wso2(cfg: dict, cid: str, allow_dcr: bool, log: list[str], *, route_i
     verify = src.get("verify_tls", True)
     if not re.match(r"^https?://", am):
         raise OpenApiError("Falta la dirección del API Manager de WSO2 (am_url)")
-    user, pwd = secret(cid, "username"), secret(cid, "password")
+    user = secret(cid, "am_username") or secret(cid, "username")
+    pwd = secret(cid, "am_password") or secret(cid, "password")
     basic = _basic(user, pwd) if user and pwd else None
 
     def swagger_urls(aid: str) -> list[str]:
