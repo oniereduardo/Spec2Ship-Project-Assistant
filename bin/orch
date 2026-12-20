@@ -36,7 +36,12 @@ se puede forzar con -p <id>. Las tareas se referencian por id numérico o por c�
   orch ask WEB-050 "pregunta"            # pregunta al usuario sobre una tarea (aparece en su Dashboard)
   orch artifact save -t "Título" -f informe.md [--type informe] [--tags a,b] [--general]
   orch artifact list [--all]
+  orch artifact show <nombre.md> [--general]
   orch artifact export <nombre.md> --format pdf|docx|md
+  orch docs list [--scope global|project|skill] [--all]
+  orch docs show <ruta-relativa.md>
+  orch skills list [--source <fuente>] [-q <texto>]
+  orch skills show <id-o-nombre>
   orch action list [--source all|local|repo]
   orch action run <id> [--param clave=valor ...]   (las externas y las del repo se confirman en el panel)
 """
@@ -664,8 +669,17 @@ def main():
     x.add_argument("--general", action="store_true", help="sin proyecto (carpeta ~/.ai-orchestrator/artifacts)")
     x.add_argument("--overwrite", action="store_true")
     x = ars.add_parser("list"); x.add_argument("--all", action="store_true")
+    x = ars.add_parser("show"); x.add_argument("name"); x.add_argument("--general", action="store_true")
     x = ars.add_parser("export"); x.add_argument("name"); x.add_argument("--format", choices=["pdf", "docx", "md"], default="pdf")
     x.add_argument("--general", action="store_true")
+
+    dc = sub.add_parser("docs", help="guías y reglas Markdown de Spec2Ship"); dcs = dc.add_subparsers(dest="action", required=True)
+    x = dcs.add_parser("list"); x.add_argument("--scope", choices=["global", "project", "skill"]); x.add_argument("--all", action="store_true")
+    x = dcs.add_parser("show"); x.add_argument("path")
+
+    sk = sub.add_parser("skills", help="habilidades (skills) instaladas en Spec2Ship"); sks = sk.add_subparsers(dest="action", required=True)
+    x = sks.add_parser("list"); x.add_argument("--source", default=""); x.add_argument("-q", "--query", default="")
+    x = sks.add_parser("show"); x.add_argument("skill_id")
 
     x = sub.add_parser("context", help="contexto de la memoria para una tarea (módulos, contratos, historial)")
     x.add_argument("ref"); x.add_argument("--role", default=""); x.add_argument("--max-tokens", type=int, default=1500)
@@ -803,6 +817,9 @@ def main():
             print(f"✓ tarea {r['id']} {r['code'] or ''} creada ({r['status']} · complejidad {r.get('complexity')} · prioridad {r['priority']}"
                   f" · rol {r.get('required_role') or '-'} · {('asignada a ' + r['agent']) if r.get('agent') else 'sin asignar'})")
             _print_warnings(r)
+            if r.get("similar"):
+                sims = ", ".join(f"{s.get('code') or '#' + str(s.get('id'))} ({s.get('status')}: {s.get('title', '')[:40]})" for s in r["similar"][:3])
+                print(f"⚠  Posibles duplicados: {sims}")
             if r.get("review_state") == "pending_review":
                 print("⏸  Plan registrado: espera la aprobación del usuario. No implementes hasta que `orch inbox` muestre «APROBADO».")
             return
@@ -947,10 +964,57 @@ def main():
             for m in items:
                 print(f"{m['project_id']:<12} {m['type']:<12} {m['updated'][:16]}  {m['name']:<40} {m['title'][:50]}")
             return
+        if a.action == "show":
+            pid = "general" if a.general else detect_project(project)
+            r = call("GET", f"/api/artifacts/{pid}/{urllib.parse.quote(a.name)}")
+            if J:
+                return out(r)
+            print(r.get("content", ""), end="" if str(r.get("content", "")).endswith("\n") else "\n")
+            return
         if a.action == "export":
             pid = "general" if a.general else detect_project(project)
             r = call("POST", f"/api/artifacts/{pid}/{urllib.parse.quote(a.name)}/export", {"format": a.format})
             return out(r, None if J else f"✓ {r['format']} → {r['path']}")
+    if a.cmd == "docs":
+        if a.action == "list":
+            params = {}
+            if a.scope:
+                params["scope"] = a.scope
+            if not a.all and project:
+                params["project_id"] = project
+            q = ("?" + urllib.parse.urlencode(params)) if params else ""
+            items = call("GET", "/api/docs" + q)
+            if J:
+                return out(items)
+            for m in items:
+                print(f"{m['scope']:<8} {m.get('project_id') or '-':<12} {m['path']:<50} {m['title'][:45]}")
+            return
+        if a.action == "show":
+            r = call("GET", "/api/docs/file?" + urllib.parse.urlencode({"path": a.path}))
+            if J:
+                return out(r)
+            print(r.get("content", ""), end="" if str(r.get("content", "")).endswith("\n") else "\n")
+            return
+    if a.cmd == "skills":
+        if a.action == "list":
+            params = {}
+            if a.source:
+                params["source"] = a.source
+            if a.query:
+                params["q"] = a.query
+            q = ("?" + urllib.parse.urlencode(params)) if params else ""
+            items = call("GET", "/api/skills" + q)
+            if J:
+                return out(items)
+            for s in items:
+                print(f"{s['id']:<42} {s.get('source') or '':<18} {s['name']}")
+            return
+        if a.action == "show":
+            r = call("GET", "/api/skills/detail?" + urllib.parse.urlencode({"id": a.skill_id}))
+            if J:
+                return out(r)
+            print(r.get("content", ""), end="" if str(r.get("content", "")).endswith("\n") else "\n")
+            return
     if a.cmd == "context":
         params = {"task": a.ref, "max_tokens": a.max_tokens, "known_rules": "" if a.with_rules else "*"}
         if project:
