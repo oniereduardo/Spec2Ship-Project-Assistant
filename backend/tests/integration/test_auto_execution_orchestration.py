@@ -329,3 +329,72 @@ def test_onboarding_detect_agents_returns_installed_with_capabilities(client):
         assert item["compatibility"] in ("full", "partial", "manual")
         assert set(item["capabilities"].keys()) == {"instructions", "hook", "mcp", "runner"}
 
+
+def test_mcp_check_inbox_and_reply_inbox_with_pty_bridge(client, project):
+    pid, _ = project
+    assert profiles.runner_mode("Freebuff CLI") == "pty"
+
+    # Configurar un CLI interactivo simulado (lee del PTY y espera cierre limpio tras reply_inbox)
+    r_cfg = client.put("/api/agents/runner/config", json={
+        "project_id": pid,
+        "agent": "Freebuff CLI",
+        "enabled": True,
+        "command": [sys.executable, "-c", "import sys, time; print('READY', flush=True); line = sys.stdin.readline(); print('GOT:' + line.strip(), flush=True); time.sleep(5)"],
+    })
+    assert r_cfg.status_code == 200, r_cfg.text
+
+    # Usuario envía mensaje -> se despierta Freebuff CLI en modo PTY
+    r_msg = client.post("/api/messages", json={
+        "body": "Revisa el módulo de pagos",
+        "sender": "Usuario",
+        "recipient": "Freebuff CLI",
+        "project_id": pid,
+    })
+    assert r_msg.status_code == 201, r_msg.text
+    sent = r_msg.json()
+    run_id = sent.get("runner_run_id")
+    assert run_id
+
+    # El agente consulta su buzón vía herramienta MCP check_inbox
+    r_chk = client.post("/api/mcp", json={
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": "check_inbox", "arguments": {"agent": "Freebuff CLI", "project_id": pid}},
+    })
+    assert r_chk.status_code == 200, r_chk.text
+    chk_text = r_chk.json()["result"]["content"][0]["text"]
+    assert "Revisa el módulo de pagos" in chk_text
+
+    # El agente responde limpiamente vía herramienta MCP reply_inbox -> cierra el PTY sin duplicar respuesta
+    r_rep = client.post("/api/mcp", json={
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": {
+            "name": "reply_inbox",
+            "arguments": {
+                "message_id": sent["id"],
+                "body": "Módulo de pagos revisado sin errores.",
+                "agent": "Freebuff CLI",
+            },
+        },
+    })
+    assert r_rep.status_code == 200, r_rep.text
+
+    # Esperar a que el PTY cierre limpiamente en estado completed
+    final_status = ""
+    for _ in range(40):
+        st = client.get(f"/api/agents/runner/runs/{run_id}").json()
+        final_status = st.get("status", "")
+        if final_status == "completed":
+            break
+        time.sleep(0.05)
+    assert final_status == "completed"
+
+    # Solo existe 1 respuesta limpia en el chat (no duplicada por el fallback del PTY)
+    conv = client.get("/api/messages", params={"agent": "Freebuff CLI", "limit": 20}).json()
+    replies = [m for m in conv if m["sender"] == "Freebuff CLI" and m["reply_to"] == sent["id"]]
+    assert len(replies) == 1
+    assert replies[0]["body"] == "Módulo de pagos revisado sin errores."
+

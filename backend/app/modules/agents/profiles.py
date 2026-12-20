@@ -34,7 +34,7 @@ DEFAULT_RUNNER_COMMANDS: dict[str, list[str]] = {
     "Codex CLI": ["codex", "exec", "{prompt}"],
     "Cursor": ["cursor-agent", "-p", "{prompt}"],
     "Kilo CLI": ["kilo", "run", "--auto", "{prompt}"],
-    "Freebuff CLI": ["freebuff", "--trust-agents", "{prompt}"],
+    "Freebuff CLI": ["freebuff", "--trust-agents"],
     "Aider": ["aider", "--yes-always", "--message", "{prompt}"],
     "Amp": ["amp", "-x", "{prompt}"],
     "Goose": ["goose", "run", "--text", "{prompt}"],
@@ -51,7 +51,7 @@ RUNNER_ADAPTERS: dict[str, dict[str, Any]] = {
     "Codex CLI": {"command": DEFAULT_RUNNER_COMMANDS["Codex CLI"], "readonly_configs": ["~/.codex/config.toml"]},
     "Cursor": {"command": DEFAULT_RUNNER_COMMANDS["Cursor"], "readonly_configs": ["~/.cursor/mcp.json"]},
     "Kilo CLI": {"command": DEFAULT_RUNNER_COMMANDS["Kilo CLI"], "readonly_configs": ["~/.config/kilo/kilo.jsonc"]},
-    "Freebuff CLI": {"command": DEFAULT_RUNNER_COMMANDS["Freebuff CLI"], "readonly_configs": ["mcp.json", "~/.freebuff/mcp.json"]},
+    "Freebuff CLI": {"command": DEFAULT_RUNNER_COMMANDS["Freebuff CLI"], "readonly_configs": ["mcp.json", "~/.freebuff/mcp.json"], "mode": "pty"},
     "Aider": {"command": DEFAULT_RUNNER_COMMANDS["Aider"], "readonly_configs": ["~/.aider.conf.yml"]},
     "Amp": {"command": DEFAULT_RUNNER_COMMANDS["Amp"], "readonly_configs": ["~/.config/amp/settings.json"]},
     "Goose": {"command": DEFAULT_RUNNER_COMMANDS["Goose"], "readonly_configs": ["~/.config/goose/config.yaml"]},
@@ -68,6 +68,12 @@ def runner_adapter_info(agent_name: str) -> dict[str, Any] | None:
     """Devuelve la ficha del adaptador CLI headless si existe."""
     info = RUNNER_ADAPTERS.get((agent_name or "").strip())
     return dict(info) if info else None
+
+
+def runner_mode(agent_name: str) -> str:
+    """Modo de transporte del ejecutor: 'pipe' (CLI headless) o 'pty' (TUI interactivo con puente MCP)."""
+    info = RUNNER_ADAPTERS.get((agent_name or "").strip()) or {}
+    return str(info.get("mode") or "pipe")
 
 BUILTIN_PROFILES: dict[str, dict[str, Any]] = {
     "claude-hook": {

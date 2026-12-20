@@ -12,6 +12,7 @@ import json
 import os
 import queue
 import re
+import select
 import shutil
 import signal
 import subprocess
@@ -21,6 +22,11 @@ import uuid
 from collections import deque
 from pathlib import Path
 from typing import Any, AsyncIterator, Literal
+
+try:
+    import pty as _pty
+except ImportError:  # Windows
+    _pty = None
 
 from app.core import events, settings
 from app.db import now
@@ -32,7 +38,7 @@ MAX_TIMEOUT_S = 1800
 MAX_OUTPUT_LINES = 400
 MAX_RUNS_HISTORY = 50
 DEFAULT_HEARTBEAT_S = 15.0
-_ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+_ANSI_RE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\)|[@-Z\\-_])")
 
 RunnerEventType = Literal["status", "log", "reservation", "review", "barrier", "error", "done"]
 
@@ -41,6 +47,15 @@ _runs: dict[str, dict[str, Any]] = {}
 _procs: dict[str, subprocess.Popen] = {}
 _order: deque[str] = deque(maxlen=MAX_RUNS_HISTORY)
 _run_subscribers: dict[str, list[queue.Queue]] = {}
+_reply_events: dict[int, threading.Event] = {}
+
+
+def notify_reply_received(message_id: int) -> None:
+    """Señala que un agente respondió vía herramienta MCP `reply_inbox` (permite cerrar puentes PTY al instante)."""
+    with _lock:
+        ev = _reply_events.get(int(message_id))
+    if ev is not None:
+        ev.set()
 
 
 def emit_runner_event(event_type: RunnerEventType, payload: dict[str, Any], *, run_id: str | None = None) -> dict[str, Any]:
@@ -383,6 +398,122 @@ def maybe_wake_agent_for_message(msg: dict[str, Any]) -> dict[str, Any] | None:
         return None
 
 
+def _stream_pty_run(
+    run_id: str,
+    proc: subprocess.Popen,
+    master_fd: int,
+    prompt_text: str,
+    timeout_s: int,
+    reply_to_message_id: int | None,
+) -> None:
+    """Puente PTY + MCP para CLIs TUI interactivas (ej. Freebuff CLI).
+
+    Inyecta el prompt en el pseudo-terminal y vigila si el agente responde limpiamente vía MCP `reply_inbox`.
+    """
+    deadline = time.monotonic() + timeout_s
+    timed_out = False
+    replied_via_mcp = False
+    reply_ev: threading.Event | None = None
+    if reply_to_message_id is not None:
+        reply_ev = threading.Event()
+        with _lock:
+            _reply_events[int(reply_to_message_id)] = reply_ev
+
+    prompt_sent = False
+    started_m = time.monotonic()
+    buf = ""
+
+    def _flush_lines(chunk_text: str) -> None:
+        nonlocal buf
+        buf += chunk_text.replace("\r\n", "\n").replace("\r", "\n")
+        while "\n" in buf:
+            raw_ln, buf = buf.split("\n", 1)
+            clean = _strip_ansi(raw_ln).strip()
+            if not clean:
+                continue
+            with _lock:
+                r = _runs.get(run_id)
+                if r is not None:
+                    r["output"].append(clean)
+            events.publish("agent_run.output", {"run_id": run_id, "line": clean})
+            emit_runner_event("log", {"run_id": run_id, "line": clean}, run_id=run_id)
+
+    try:
+        while True:
+            if reply_ev is not None and reply_ev.is_set():
+                replied_via_mcp = True
+                _terminate_proc(proc)
+                break
+            if time.monotonic() >= deadline:
+                timed_out = True
+                _terminate_proc(proc)
+                break
+
+            # Enviar el prompt en cuanto el TUI emita algo o pasen 0.8 s de arranque
+            if not prompt_sent and prompt_text and (time.monotonic() - started_m >= 0.8 or buf):
+                try:
+                    os.write(master_fd, (prompt_text + "\r").encode("utf-8", errors="ignore"))
+                except OSError:
+                    pass
+                prompt_sent = True
+
+            rlist, _, _ = select.select([master_fd], [], [], 0.2)
+            if master_fd in rlist:
+                try:
+                    data = os.read(master_fd, 4096)
+                except OSError:
+                    break
+                if not data:
+                    break
+                _flush_lines(data.decode("utf-8", errors="replace"))
+            elif proc.poll() is not None:
+                break
+
+        if buf.strip():
+            _flush_lines("\n")
+    except Exception as exc:  # noqa: BLE001
+        emit_runner_event("error", {"run_id": run_id, "message": str(exc)}, run_id=run_id)
+    finally:
+        try:
+            os.close(master_fd)
+        except OSError:
+            pass
+        if reply_to_message_id is not None:
+            with _lock:
+                _reply_events.pop(int(reply_to_message_id), None)
+        rc = proc.wait()
+        with _lock:
+            _procs.pop(run_id, None)
+            r = _runs.get(run_id)
+            if r is not None:
+                if replied_via_mcp:
+                    r["status"] = "completed"
+                elif r["status"] == "stopping":
+                    r["status"] = "stopped"
+                elif timed_out:
+                    r["status"] = "timeout"
+                elif rc == 0:
+                    r["status"] = "completed"
+                else:
+                    r["status"] = "failed"
+                r["exit_code"] = 0 if replied_via_mcp else rc
+                r["finished_at"] = now()
+        snap = _snapshot(run_id, include_output=True)
+        if snap:
+            snap_meta = {k: v for k, v in snap.items() if k != "output"}
+            events.publish("agent_run.updated", snap_meta)
+            if snap_meta["status"] in ("failed", "timeout"):
+                emit_runner_event(
+                    "error",
+                    {"run_id": run_id, "status": snap_meta["status"], "exit_code": snap_meta["exit_code"]},
+                    run_id=run_id,
+                )
+            # Si ya respondió limpiamente vía MCP `reply_inbox`, no duplicar mensaje en el chat
+            if snap_meta.get("post_reply") and not replied_via_mcp:
+                _publish_chat_reply(snap)
+            emit_runner_event("done", snap_meta, run_id=run_id)
+
+
 def start_run(
     *,
     project_id: str,
@@ -393,6 +524,7 @@ def start_run(
     timeout_s: int | None = None,
     reply_to_message_id: int | None = None,
     post_reply: bool = False,
+    mode: str | None = None,
 ) -> dict[str, Any]:
     """Lanza el agente configurado en segundo plano en la carpeta del proyecto (requiere activación explícita)."""
     enabled, cfg = is_runner_enabled(project_id, agent)
@@ -406,8 +538,20 @@ def start_run(
     if not template:
         raise ValueError(f"El agente «{agent}» no tiene un comando CLI no interactivo configurado")
     eff_timeout = max(1, min(int(timeout_s or cfg.get("timeout_s") or DEFAULT_TIMEOUT_S), MAX_TIMEOUT_S))
+    eff_mode = (mode or cfg.get("mode") or profiles.runner_mode(agent)).strip().lower()
+    use_pty = eff_mode == "pty" and _pty is not None and os.name == "posix"
     full_prompt = _build_prompt(prompt, task_id, agent)
-    argv = _build_argv(template, full_prompt)
+    if use_pty:
+        argv = [p for p in template if "{prompt}" not in p]
+        pty_prompt = full_prompt
+        if reply_to_message_id is not None:
+            pty_prompt = (
+                f"{full_prompt} "
+                f"(Al terminar, responde al usuario usando la herramienta MCP reply_inbox con message_id={reply_to_message_id} y agent=\"{agent}\")"
+            )
+    else:
+        argv = _build_argv(template, full_prompt)
+        pty_prompt = ""
 
     run_id = uuid.uuid4().hex[:12]
     aug_path = _augmented_path()
@@ -426,18 +570,40 @@ def start_run(
     resolved_bin = shutil.which(argv[0], path=aug_path)
     exec_argv = [resolved_bin, *argv[1:]] if resolved_bin else argv
 
+    master_fd: int | None = None
     try:
-        proc = subprocess.Popen(
-            exec_argv,
-            cwd=str(proj_path),
-            env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            bufsize=1,
-            start_new_session=(os.name == "posix"),
-        )
+        if use_pty and _pty is not None:
+            master_fd, slave_fd = _pty.openpty()
+            try:
+                proc = subprocess.Popen(
+                    exec_argv,
+                    cwd=str(proj_path),
+                    env=env,
+                    stdin=slave_fd,
+                    stdout=slave_fd,
+                    stderr=slave_fd,
+                    close_fds=True,
+                    start_new_session=True,
+                )
+            finally:
+                os.close(slave_fd)
+        else:
+            proc = subprocess.Popen(
+                exec_argv,
+                cwd=str(proj_path),
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                bufsize=1,
+                start_new_session=(os.name == "posix"),
+            )
     except FileNotFoundError as exc:
+        if master_fd is not None:
+            try:
+                os.close(master_fd)
+            except OSError:
+                pass
         raise RuntimeError(f"No se encontró el ejecutable «{argv[0]}» en este equipo") from exc
 
     rec = {
@@ -447,6 +613,7 @@ def start_run(
         "task_id": task_id,
         "trigger": trigger,
         "command": argv[0],
+        "mode": "pty" if use_pty else "pipe",
         "status": "running",
         "timeout_s": eff_timeout,
         "exit_code": None,
@@ -465,7 +632,15 @@ def start_run(
     if snap:
         events.publish("agent_run.updated", snap)
         emit_runner_event("status", snap, run_id=run_id)
-    threading.Thread(target=_stream_run, args=(run_id, proc, eff_timeout), name=f"agent-run-{run_id}", daemon=True).start()
+    if use_pty and master_fd is not None:
+        threading.Thread(
+            target=_stream_pty_run,
+            args=(run_id, proc, master_fd, pty_prompt, eff_timeout, reply_to_message_id),
+            name=f"agent-pty-{run_id}",
+            daemon=True,
+        ).start()
+    else:
+        threading.Thread(target=_stream_run, args=(run_id, proc, eff_timeout), name=f"agent-run-{run_id}", daemon=True).start()
     return _snapshot(run_id, include_output=True) or {}
 
 

@@ -293,6 +293,36 @@ MCP_TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "check_inbox",
+        "description": (
+            "Lee los mensajes pendientes del buzón de Spec2Ship para el agente actual (útil para agentes sin hook como Freebuff CLI, Cline, Roo Code o Zed)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "agent": {"type": "string", "description": "Nombre del agente (opcional; por defecto el de la cabecera X-Orch-Agent)."},
+                "unread_only": {"type": "boolean", "description": "Solo mensajes sin leer (default: true)."},
+                "project_id": {"type": "string", "description": "Filtrar opcionalmente por proyecto."},
+                "limit": {"type": "integer", "description": "Máximo de mensajes a devolver (default: 20)."},
+            },
+        },
+    },
+    {
+        "name": "reply_inbox",
+        "description": (
+            "Responde a un mensaje del usuario en el chat de Spec2Ship vinculándolo a su hilo/tarea y marcando el original como leído."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "message_id": {"type": "integer", "description": "ID del mensaje del usuario al que respondes."},
+                "body": {"type": "string", "description": "Texto limpio de la respuesta para mostrar en el chat."},
+                "agent": {"type": "string", "description": "Nombre del agente remitente (opcional; por defecto el de X-Orch-Agent)."},
+            },
+            "required": ["message_id", "body"],
+        },
+    },
+    {
         "name": "read_linked_issue",
         "description": (
             "Herramienta MCP de solo lectura (S2S-102): lee la issue/MR externa vinculada a una tarea "
@@ -895,6 +925,69 @@ def read_artifact_tool(
     }
 
 
+def check_inbox_tool(
+    agent: str | None = None,
+    unread_only: bool = True,
+    project_id: str | None = None,
+    limit: int = 20,
+) -> dict[str, Any]:
+    """Herramienta MCP: consulta los mensajes del buzón de Spec2Ship para el agente actual."""
+    from app.core import events as core_events
+    from app.modules.agents import service as agents_service
+
+    raw_ag = (agent or core_events.calling_agent() or "").strip()
+    ag = agents_service._canonical_agent_name(raw_ag) or raw_ag
+    if not ag:
+        raise ValueError("Indica el parámetro `agent` o la cabecera `X-Orch-Agent`")
+    msgs = agents_service.inbox(
+        agent=ag,
+        unread=bool(unread_only),
+        project_id=project_id or None,
+        limit=max(1, min(int(limit or 20), 100)),
+    )
+    publish_agent_activity({
+        "action": "check_inbox",
+        "project_id": project_id or "",
+        "count": len(msgs),
+    })
+    return {"agent": ag, "count": len(msgs), "messages": msgs}
+
+
+def reply_inbox_tool(
+    message_id: int,
+    body: str,
+    agent: str | None = None,
+) -> dict[str, Any]:
+    """Herramienta MCP: responde a un mensaje del usuario en el chat de Spec2Ship."""
+    from app.core import events as core_events
+    from app.modules.agents import runner as agent_runner
+    from app.modules.agents import service as agents_service
+
+    text = (body or "").strip()
+    if not text:
+        raise ValueError("El cuerpo de la respuesta no puede estar vacío")
+    raw_ag = (agent or core_events.calling_agent() or "").strip()
+    ag = agents_service._canonical_agent_name(raw_ag) or raw_ag or "Spec2Ship"
+
+    agents_service.mark_read(agents_service.ReadIn(reader=ag, ids=[int(message_id)]))
+    created = agents_service.post_message(
+        agents_service.MessageIn(
+            body=text,
+            sender=ag,
+            recipient=agents_service.USER,
+            reply_to=int(message_id),
+            kind="answer",
+        )
+    )
+    agent_runner.notify_reply_received(int(message_id))
+    publish_agent_activity({
+        "action": "reply_inbox",
+        "project_id": created.get("project_id") or "",
+        "message_id": created.get("id"),
+    })
+    return {"replied": True, "message": created}
+
+
 def list_docs_tool(
     scope: str | None = None,
     project_id: str | None = None,
@@ -1331,6 +1424,19 @@ def _dispatch_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         return read_artifact_tool(
             project_id=str(arguments["project_id"]),
             name=str(arguments["name"]),
+        )
+    if name == "check_inbox":
+        return check_inbox_tool(
+            agent=arguments.get("agent") or None,
+            unread_only=bool(arguments.get("unread_only", True)),
+            project_id=arguments.get("project_id") or None,
+            limit=int(arguments.get("limit", 20)),
+        )
+    if name == "reply_inbox":
+        return reply_inbox_tool(
+            message_id=int(arguments["message_id"]),
+            body=str(arguments["body"]),
+            agent=arguments.get("agent") or None,
         )
     if name == "list_docs":
         return list_docs_tool(
