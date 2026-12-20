@@ -28,6 +28,7 @@ import TeamRolesPanel from "@/features/projects/components/TeamRolesPanel";
 import { UpdateCard } from "@/features/settings/components/UpdateManager";
 import { DatabaseCard } from "@/features/settings/components/DatabaseCard";
 import { AgentModal, HookPreviewModal } from "@/features/agents/components/AgentModals";
+import AgentRunnerPanel from "@/features/agents/components/AgentRunnerPanel";
 import { Btn, Seg, inputStyle } from "@/shared/components/Form";
 import {
   AGENT_COLORS,
@@ -1556,6 +1557,7 @@ function ConfigureAgentsSection({ goTab }) {
           onRemove={remove}
         />
       ))}
+      <AgentRunnerPanel />
       {hookModal && (
         <HookPreviewModal
           agentName={hookModal.name}

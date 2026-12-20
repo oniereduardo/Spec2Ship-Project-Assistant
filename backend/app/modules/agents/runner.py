@@ -381,7 +381,7 @@ def start_run(
     if not enabled:
         raise PermissionError(
             f"El ejecutor de agentes está desactivado para «{agent}» en el proyecto «{project_id}». "
-            "Actívalo en Agentes › Ejecutor."
+            "Actívalo en Ajustes › Configurar agentes."
         )
     proj_path = _resolve_project_path(project_id)
     template = list(cfg.get("command") or profiles.default_runner_command(agent))
