@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Logo } from '@/shared/components/Brand'
+import { Isotype, Logo } from '@/shared/components/Brand'
 import { useAnalyzers } from '@/features/projects/utils/analyzers'
 import { api, baseUrl } from '@/core/api'
 import { useToast } from '@/core/live'
@@ -923,9 +923,9 @@ export default function Onboarding({
             gap: 24,
           }}
         >
-          <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 16 }}>
             {applyPhase === "done" ? (
-              <div className="ob-success-ring" aria-hidden="true" style={{ width: 42, height: 42 }}>
+              <div className="ob-success-ring" aria-hidden="true" style={{ width: 44, height: 44, flex: "none" }}>
                 <svg
                   width="22"
                   height="22"
@@ -942,18 +942,19 @@ export default function Onboarding({
             ) : (
               <div
                 style={{
-                  width: 42,
-                  height: 42,
+                  width: 44,
+                  height: 44,
+                  flex: "none",
                   borderRadius: 12,
                   display: "grid",
                   placeItems: "center",
                   background: "rgba(124,124,240,.14)",
                 }}
               >
-                <Logo size={24} />
+                <Isotype size={26} />
               </div>
             )}
-            <div style={{ flex: 1 }}>
+            <div style={{ flex: 1, minWidth: 0 }}>
               <h2
                 style={{
                   margin: 0,
