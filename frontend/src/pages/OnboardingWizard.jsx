@@ -15,6 +15,11 @@ import Markdown from '@/shared/components/Markdown'
 import ConnectorModal from '@/features/integrations/components/ConnectorModal'
 import { AgentModal, HookPreviewModal } from '@/features/agents/components/AgentModals'
 import { AGENT_PRESETS, AgentAvatar, DeliveryBadge, IntegrationItem, ProjectIcon, StackBadges } from '@/shared/components/Shared'
+import LogicalProjectsStep from '@/features/onboarding/steps/LogicalProjectsStep'
+import RepoLinkStep, { hasUnlinkedSelectedRepos } from '@/features/onboarding/steps/RepoLinkStep'
+import ImportMcpsStep from '@/features/onboarding/steps/ImportMcpsStep'
+import ImportRulesSkillsStep from '@/features/onboarding/steps/ImportRulesSkillsStep'
+import AutoconfigVerifyStep from '@/features/onboarding/steps/AutoconfigVerifyStep'
 
 const STEP_NAMES_ES = [
   "Bienvenida",
@@ -333,6 +338,16 @@ export default function Onboarding({
   const [sel, setSel] = useState({});
   const [analyzers, setAnalyzers] = useState({});
   const [registeredProjectIds, setRegisteredProjectIds] = useState([]);
+  const [logicalDrafts, setLogicalDrafts] = useState([
+    { tempId: "lp-init", name: "", project_type: "web_app", methodology_key: "spec_driven", domain_context: "", layers: [{ kind: "backend", stack: "", analyzer: "auto" }] },
+  ]);
+  const [repoLinks, setRepoLinks] = useState({});
+  const [selectedMcps, setSelectedMcps] = useState([]);
+  const [selectedRules, setSelectedRules] = useState([]);
+  const [selectedSkills, setSelectedSkills] = useState([]);
+  const [autoconfigAgents, setAutoconfigAgents] = useState(null);
+  const [autoconfigWarnings, setAutoconfigWarnings] = useState([]);
+  const [importSummary, setImportSummary] = useState(null);
 
   const [agentsCfg, setAgentsCfg] = useState([]);
   const [detectedAgents, setDetectedAgents] = useState({});
@@ -591,33 +606,98 @@ export default function Onboarding({
             "Installing Memory-First instructions, inbox hooks, and Memory Graph MCP for your agents…",
           ),
         );
+        const collectedWarnings = [];
         for (const ag of agentsCfg) {
           if (!ag.name || ag.delivery === "manual" || ag.delivery === "none")
             continue;
-          await api
-            .post(
+          try {
+            await api.post(
               `/api/agents/config/${encodeURIComponent(ag.name)}/instructions`,
               { action: "install", confirm: true },
-            )
-            .catch(() => {});
-          await api
-            .post(`/api/agents/config/${encodeURIComponent(ag.name)}/hook`, {
+            );
+          } catch (err) {
+            collectedWarnings.push(`${ag.name} (instrucciones): ${err.message}`);
+          }
+          try {
+            await api.post(`/api/agents/config/${encodeURIComponent(ag.name)}/hook`, {
               action: "install",
               confirm: true,
-            })
-            .catch(() => {});
+            });
+          } catch (err) {
+            collectedWarnings.push(`${ag.name} (hook): ${err.message}`);
+          }
         }
-        await api
-          .post("/api/mcps/bootstrap-memory-graph", { install_agents: true })
-          .catch(() => {});
+        try {
+          const boot = await api.post("/api/mcps/bootstrap-memory-graph", { install_agents: true });
+          if (Array.isArray(boot?.warnings)) collectedWarnings.push(...boot.warnings);
+        } catch (err) {
+          collectedWarnings.push(`MCP: ${err.message}`);
+        }
+        setAutoconfigWarnings(collectedWarnings);
         completeStep(
-          L(
-            "Instrucciones, hooks y MCP del Grafo de Memoria configurados en tus agentes",
-            "Instructions, hooks, and Memory Graph MCP configured for your agents",
-          ),
+          collectedWarnings.length
+            ? L("Autoconfiguración finalizada con avisos", "Autoconfiguration finished with warnings")
+            : L(
+                "Instrucciones, hooks y MCP del Grafo de Memoria configurados en tus agentes",
+                "Instructions, hooks, and Memory Graph MCP configured for your agents",
+              ),
         );
         await wait(240);
       }
+
+      // 4b. Crear proyectos lógicos, vincular repos e importar MCPs/skills/reglas seleccionados
+      const namedDrafts = logicalDrafts.filter((d) => (d.name || "").trim());
+      const createdLpByTemp = {};
+      for (const d of namedDrafts) {
+        try {
+          const lp = await api.post("/api/logical-projects", {
+            name: d.name.trim(),
+            project_type: d.project_type || "other",
+            methodology_key: d.methodology_key || "spec_driven",
+            domain_context: d.domain_context || "",
+            layers: d.layers || [],
+          });
+          createdLpByTemp[d.tempId] = lp.id;
+        } catch { /* ya existe o sin cambios */ }
+      }
+      for (const cp of createdProjects) {
+        const lk = repoLinks[cp.path];
+        if (lk?.logical_project_id) {
+          const targetLp = createdLpByTemp[lk.logical_project_id] || lk.logical_project_id;
+          await api.put(`/api/projects/${encodeURIComponent(cp.id)}/link`, {
+            logical_project_id: targetLp,
+            layer_kind: lk.layer_kind || "",
+          }).catch(() => {});
+        }
+      }
+      let importedMcpCount = 0;
+      for (const m of selectedMcps) {
+        try {
+          await api.post("/api/mcps/import-from-agent", { agent: m.primaryAgent, ids: [m.id] });
+          importedMcpCount += 1;
+        } catch { /* */ }
+      }
+      let importedSkillCount = 0;
+      for (const sk of selectedSkills) {
+        try {
+          await api.post("/api/skills/import-local", {
+            source_kind: sk.source_kind,
+            source_id: sk.source_id,
+            slugs: [sk.slug],
+          });
+          importedSkillCount += 1;
+        } catch { /* */ }
+      }
+      let importedRuleCount = 0;
+      if (selectedRules.length) {
+        try {
+          const rr = await api.post("/api/rules/import-local", {
+            items: selectedRules.map((r) => ({ path: r.path, scope: r.scope, project_id: r.project_id || "" })),
+          });
+          importedRuleCount = (rr?.imported || []).length;
+        } catch { /* */ }
+      }
+      setImportSummary({ mcps: importedMcpCount, skills: importedSkillCount, rules: importedRuleCount });
 
       // 5. Paquete de reglas de partida
       if (selectedPack && selectedPack !== "empty") {
@@ -677,14 +757,25 @@ export default function Onboarding({
         await wait(220);
       }
 
-      // 7. Marcar onboarding completado
+      // 7. Verificar estado real de autoconfiguración por agente (sin éxito silencioso si hubo fallos)
+      let verifiedAgents = [];
+      try {
+        const stRes = await api.get("/api/agents/autoconfig/status");
+        verifiedAgents = stRes?.agents ?? [];
+        setAutoconfigAgents(verifiedAgents);
+      } catch {
+        setAutoconfigAgents([]);
+      }
+      const hasVerifyFailures = verifiedAgents.some((row) =>
+        ["instructions", "hook", "mcp"].some((p) => ["error", "missing"].includes(row[p]?.status)),
+      );
+
       await update({ onboarded: true, language: lang }).catch(() => {});
       reload();
       setApplyCurrent(
-        L(
-          "Configuración aplicada correctamente",
-          "Configuration applied successfully",
-        ),
+        hasVerifyFailures
+          ? L("Configuración aplicada con piezas pendientes de revisión", "Configuration applied with items needing review")
+          : L("Configuración aplicada correctamente", "Configuration applied successfully"),
       );
       setApplyPhase("done");
 
@@ -697,15 +788,17 @@ export default function Onboarding({
         agentsCount: agentsCfg.length,
         pack: packName(curPack) || L("Estándares globales", "Global standards"),
       };
-      timerRef.current = setTimeout(
-        () => {
-          requestClose(() => {
-            go("dashboard");
-            onApplied?.(summary);
-          });
-        },
-        reduced ? 300 : 1250,
-      );
+      if (!hasVerifyFailures) {
+        timerRef.current = setTimeout(
+          () => {
+            requestClose(() => {
+              go("dashboard");
+              onApplied?.(summary);
+            });
+          },
+          reduced ? 300 : 1250,
+        );
+      }
     } catch (e) {
       setApplyError(
         e.message ||
@@ -1369,6 +1462,7 @@ export default function Onboarding({
                   )}
                 </span>
               </div>
+              <LogicalProjectsStep drafts={logicalDrafts} setDrafts={setLogicalDrafts} />
             </>
           )}
 
@@ -1513,6 +1607,16 @@ export default function Onboarding({
                   </div>
                 )}
               </div>
+              {chosen.length > 0 && logicalDrafts.some((d) => (d.name || "").trim()) && (
+                <RepoLinkStep
+                  selectedRepos={chosen}
+                  logicalOptions={logicalDrafts.filter((d) => (d.name || "").trim()).map((d) => ({ id: d.tempId, name: d.name.trim() }))}
+                  linksByPath={repoLinks}
+                  onChangeLink={(p, next) => setRepoLinks((cur) => ({ ...cur, [p]: next }))}
+                  onUncheckRepo={(p) => setSel((cur) => ({ ...cur, [p]: false }))}
+                  onBackToStep1={() => setStep(0)}
+                />
+              )}
             </>
           )}
 
@@ -1889,6 +1993,7 @@ export default function Onboarding({
                   />
                 ))}
               </div>
+              <ImportMcpsStep selectedMcps={selectedMcps} setSelectedMcps={setSelectedMcps} />
             </>
           )}
 
@@ -2153,6 +2258,13 @@ export default function Onboarding({
                   </div>
                 </div>
               </div>
+              <ImportRulesSkillsStep
+                repoPaths={chosen.map((r) => r.path)}
+                selectedRules={selectedRules}
+                setSelectedRules={setSelectedRules}
+                selectedSkills={selectedSkills}
+                setSelectedSkills={setSelectedSkills}
+              />
             </>
           )}
 
@@ -2361,6 +2473,18 @@ export default function Onboarding({
                 </label>
               )}
 
+              {autoconfigAgents && (
+                <AutoconfigVerifyStep
+                  agents={autoconfigAgents}
+                  warnings={autoconfigWarnings}
+                  importSummary={importSummary}
+                  onRefresh={async () => {
+                    const r = await api.get("/api/agents/autoconfig/status").catch(() => ({ agents: [] }));
+                    setAutoconfigAgents(r?.agents ?? []);
+                  }}
+                />
+              )}
+
               <div
                 style={{
                   display: "flex",
@@ -2383,20 +2507,37 @@ export default function Onboarding({
                 >
                   {L("Atrás", "Back")}
                 </button>
-                <button
-                  type="button"
-                  className="btnp"
-                  onClick={applyAllConfiguration}
-                  style={{
-                    padding: "9px 22px",
-                    borderRadius: 8,
-                    background: "var(--acc)",
-                    color: "var(--accfg)",
-                    fontWeight: 600,
-                  }}
-                >
-                  {L("Aplicar configuración", "Apply configuration")}
-                </button>
+                {autoconfigAgents ? (
+                  <button
+                    type="button"
+                    className="btnp"
+                    onClick={() => requestClose(() => go("dashboard"))}
+                    style={{
+                      padding: "9px 22px",
+                      borderRadius: 8,
+                      background: "var(--acc)",
+                      color: "var(--accfg)",
+                      fontWeight: 600,
+                    }}
+                  >
+                    {L("Finalizar e ir al panel", "Finish & open dashboard")}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="btnp"
+                    onClick={applyAllConfiguration}
+                    style={{
+                      padding: "9px 22px",
+                      borderRadius: 8,
+                      background: "var(--acc)",
+                      color: "var(--accfg)",
+                      fontWeight: 600,
+                    }}
+                  >
+                    {L("Aplicar configuración", "Apply configuration")}
+                  </button>
+                )}
               </div>
             </div>
           )}
@@ -2432,6 +2573,7 @@ export default function Onboarding({
               <button
                 type="button"
                 className="hv"
+                disabled={step === 1 && chosen.length > 0 && logicalDrafts.some((d) => (d.name || "").trim()) && hasUnlinkedSelectedRepos(chosen, repoLinks)}
                 onClick={() => setStep((s) => Math.min(5, s + 1))}
                 style={{
                   padding: "8px 12px",
@@ -2464,6 +2606,7 @@ export default function Onboarding({
                 <button
                   type="button"
                   className="btnp"
+                  disabled={chosen.length > 0 && logicalDrafts.some((d) => (d.name || "").trim()) && hasUnlinkedSelectedRepos(chosen, repoLinks)}
                   onClick={continueFromProjects}
                   style={{
                     padding: "8px 16px",

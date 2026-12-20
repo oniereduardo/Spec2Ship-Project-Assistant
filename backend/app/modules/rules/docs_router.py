@@ -11,7 +11,7 @@ from app.shared.schemas import DocWrite
 router = APIRouter(prefix="/api/docs", tags=["docs"])
 
 # Solo se exponen estas zonas; nada de backend/frontend/node_modules.
-ROOTS = ["ORCHESTRATOR.md", "README.md", "core-rules", "projects", "skills"]
+ROOTS = ["ORCHESTRATOR.md", "README.md", "core-rules", "user-rules", "projects", "skills"]
 EXCLUDE_PARTS = {"node_modules", ".venv", "__pycache__", "legacy-agent", "artifacts"}  # artefactos: /api/artifacts
 
 

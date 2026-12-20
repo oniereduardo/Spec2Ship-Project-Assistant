@@ -54,15 +54,39 @@ def _check_hook(agent_name: str, delivery: str) -> dict[str, Any]:
         return {"status": "error", "path": str(target_p), "detail": str(exc)}
 
 
-def _check_mcp(agent_name: str, delivery: str) -> dict[str, Any]:
+def _manual_mcp_snippet(agent_name: str, family: str) -> str:
+    import json as _json
     from app.modules.integrations import mcps_service
 
+    port = os.environ.get("ORCH_PORT", "8000")
+    server = {"id": "spec2ship-memory-graph", "name": "spec2ship-memory-graph", "type": "http", "url": f"http://127.0.0.1:{port}/api/mcp"}
+    root_key, entry = mcps_service._format_agent_mcp_entry(family or "claude", server, agent_name=agent_name)
+    if family == "codex":
+        return mcps_service._render_toml_mcp_section("spec2ship-memory-graph", entry)
+    return _json.dumps({root_key: {"spec2ship-memory-graph": entry}}, indent=2, ensure_ascii=False)
+
+
+def _check_mcp(agent_name: str, delivery: str) -> dict[str, Any]:
+    from app.core import settings as _settings
+    from app.modules.integrations import mcps_service
+
+    fam = mcps_service._agent_family(agent_name, delivery)
     if delivery in ("none", "manual"):
-        return {"status": "manual", "path": "", "detail": "Configuración MCP manual"}
+        return {
+            "status": "manual",
+            "path": "",
+            "detail": "Configuración MCP manual",
+            "snippet": _manual_mcp_snippet(agent_name, fam),
+        }
     try:
-        _ag, _fam, target_p = mcps_service._resolve_agent_target(agent_name)
+        _ag, fam, target_p = mcps_service._resolve_agent_target(agent_name)
     except HTTPException as exc:
-        return {"status": "manual", "path": "", "detail": str(exc.detail)}
+        return {
+            "status": "manual",
+            "path": "",
+            "detail": str(exc.detail),
+            "snippet": _manual_mcp_snippet(agent_name, fam),
+        }
     except Exception as exc:
         return {"status": "error", "path": "", "detail": str(exc)}
 
@@ -86,6 +110,32 @@ def _check_mcp(agent_name: str, delivery: str) -> dict[str, Any]:
         expected_port = f":{port}/api/mcp"
         if url and expected_port not in url and "/api/mcp" in url:
             return {"status": "outdated", "path": path_str, "detail": f"URL apunta a {url}"}
+        # Verificar token vigente si está configurado en settings
+        token = str((_settings.load() or {}).get("token") or "").strip()
+        if token and url:
+            want_auth = f"Bearer {token}"
+            hdrs = hit.get("headers") if isinstance(hit.get("headers"), dict) else {}
+            if not hdrs:
+                # Releer cabeceras crudas desde JSON si _parse_mcp_file las omitió
+                try:
+                    import json as _json
+                    raw_d = _json.loads(Path(target_p).read_text(encoding="utf-8"))
+                    kp = hit.get("key_path") or (hit.get("secret_source") or {}).get("key_path") or []
+                    cur = raw_d
+                    for k in kp:
+                        cur = cur.get(k, {}) if isinstance(cur, dict) else {}
+                    if not isinstance(cur, dict) or not cur.get("headers"):
+                        for rk in ("mcpServers", "mcp"):
+                            b = raw_d.get(rk)
+                            if isinstance(b, dict) and isinstance(b.get(hit.get("name")), dict):
+                                cur = b[hit["name"]]
+                                break
+                    if isinstance(cur, dict) and isinstance(cur.get("headers"), dict):
+                        hdrs = cur["headers"]
+                except Exception:
+                    hdrs = {}
+            if hdrs.get("Authorization") != want_auth:
+                return {"status": "outdated", "path": path_str, "detail": "Token de autorización desactualizado"}
         return {"status": "ok", "path": path_str, "detail": ""}
     except Exception as exc:
         return {"status": "error", "path": path_str, "detail": str(exc)}
@@ -137,6 +187,10 @@ def reapply_autoconfig_piece(agent_name: str, piece: str) -> dict[str, Any]:
             "spec2ship-memory-graph",
             mcps_service.InstallAgentMcpIn(agent=name, overwrite=True),
         )
-        return {"agent": name, "piece": piece, "result": _check_mcp(name, delivery)}
+        st = _check_mcp(name, delivery)
+        if st.get("status") == "outdated":
+            mcps_service.refresh_local_mcp_headers()
+            st = _check_mcp(name, delivery)
+        return {"agent": name, "piece": piece, "result": st}
 
     raise HTTPException(400, f"Pieza desconocida: {piece}")
