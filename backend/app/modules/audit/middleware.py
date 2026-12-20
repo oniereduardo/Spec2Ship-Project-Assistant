@@ -11,6 +11,70 @@ from app.modules.audit import service as audit_service
 _EXCLUDED_PREFIXES = ("/api/events", "/api/health", "/api/graph/agent-activity")
 _TASK_ID_RE = re.compile(r"^/api/tasks/(\d+)(?:/|$)")
 _PROJ_ID_RE = re.compile(r"^/api/projects/([a-zA-Z0-9._-]+)(?:/|$)")
+_NUM_SEG_RE = re.compile(r"/\d+(?=/|$)")
+
+_ROUTE_MODULE_MAP: tuple[tuple[str, str], ...] = (
+    ("/api/inbox", "spec2ship:feature:backend/tasks"),
+    ("/api/tasks", "spec2ship:feature:backend/tasks"),
+    ("/api/trash", "spec2ship:feature:backend/tasks"),
+    ("/api/projects", "spec2ship:feature:backend/projects"),
+    ("/api/onboarding", "spec2ship:feature:backend/projects"),
+    ("/api/analyzers", "spec2ship:feature:backend/projects"),
+    ("/api/agents", "spec2ship:feature:backend/agents"),
+    ("/api/graph", "spec2ship:feature:backend/memory_graph"),
+    ("/api/memory-graph", "spec2ship:feature:backend/memory_graph"),
+    ("/api/mcp", "spec2ship:feature:backend/memory_graph"),
+    ("/api/artifacts", "spec2ship:feature:backend/artifacts"),
+    ("/api/docs", "spec2ship:feature:backend/rules"),
+    ("/api/skills", "spec2ship:feature:backend/rules"),
+    ("/api/templates", "spec2ship:feature:backend/rules"),
+    ("/api/integrations", "spec2ship:feature:backend/integrations"),
+    ("/api/mcps", "spec2ship:feature:backend/integrations"),
+    ("/api/openapi", "spec2ship:feature:backend/integrations"),
+    ("/api/api-managers", "spec2ship:feature:backend/integrations"),
+    ("/api/repo", "spec2ship:feature:backend/integrations"),
+    ("/api/basecamp", "spec2ship:feature:backend/integrations"),
+    ("/api/actions", "spec2ship:feature:backend/actions"),
+    ("/api/custom-actions", "spec2ship:feature:backend/actions"),
+    ("/api/dashboard", "spec2ship:feature:backend/dashboard"),
+    ("/api/search", "spec2ship:feature:backend/dashboard"),
+    ("/api/system", "spec2ship:feature:backend/system"),
+    ("/api/settings", "spec2ship:feature:backend/system"),
+    ("/api/notifications", "spec2ship:feature:backend/system"),
+    ("/api/backup", "spec2ship:feature:backend/system"),
+    ("/api/updates", "spec2ship:feature:backend/system"),
+)
+
+
+def _route_module_id(path: str) -> str:
+    for prefix, mod_id in _ROUTE_MODULE_MAP:
+        if path == prefix or path.startswith(prefix + "/"):
+            return mod_id
+    return ""
+
+
+def _emit_http_graph_activity(method: str, path: str, pid: str) -> None:
+    """Emite `graph.activity` con el contrato/módulo objetivo para iluminar la arista desde el nodo principal."""
+    # /api/mcp y endpoints de grafo ya emiten su propio graph.activity más específico
+    if path.startswith("/api/mcp") or path.startswith("/api/graph/") or path.startswith("/api/memory-graph/"):
+        return
+    norm_path = _NUM_SEG_RE.sub("/{id}", path.rstrip("/") or "/")
+    canonical_key = f"api:rest:{method}:{norm_path}"
+    contract_id = f"canonical:{canonical_key}"
+    mod_id = _route_module_id(path)
+    node_ids: list[str] = ["project:spec2ship", contract_id]
+    if mod_id:
+        node_ids.append(mod_id)
+    if pid and pid != "spec2ship":
+        node_ids.append(f"project:{pid}")
+    events.publish_agent_activity({
+        "action": f"http:{method}",
+        "project_id": pid or "spec2ship",
+        "node_id": mod_id or contract_id,
+        "canonical_key": canonical_key,
+        "node_ids": node_ids,
+        "path": path,
+    })
 
 
 class AgentAccessMiddleware:
@@ -69,3 +133,4 @@ class AgentAccessMiddleware:
                     project_id=pid,
                     task_id=tid,
                 )
+                _emit_http_graph_activity(method, path, pid)
