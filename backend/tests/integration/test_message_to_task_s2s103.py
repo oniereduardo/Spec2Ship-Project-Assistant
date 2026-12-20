@@ -150,3 +150,42 @@ def test_agent_proposal_confirmed_creates_task_and_notifies_agent(client, projec
     assert delivery["task_id"] == task["id"]
     assert delivery["kind"] == "approval"
     assert delivery["reply_to"] == msg["id"]
+
+
+def test_wildcard_message_claimed_by_agent_on_read_and_reply(client, project):
+    # Mensaje a cualquier agente ('*')
+    m1 = client.post("/api/messages", json={
+        "body": "Quien pueda, revise el linter",
+        "sender": "Usuario",
+        "recipient": "*",
+        "project_id": project,
+    }).json()
+    assert m1["recipient"] == "*"
+
+    # Al tomarlo/leerlo Antigravity, queda asignado exclusivamente a Antigravity
+    r_read = client.post("/api/inbox/read", json={"reader": "Antigravity", "ids": [m1["id"]]})
+    assert r_read.status_code == 200
+    conv_ag = client.get("/api/messages", params={"agent": "Antigravity"}).json()
+    conv_oc = client.get("/api/messages", params={"agent": "OpenCode"}).json()
+    assert any(m["id"] == m1["id"] and m["recipient"] == "Antigravity" for m in conv_ag)
+    assert not any(m["id"] == m1["id"] for m in conv_oc)
+
+    # También si otro agente responde directamente a un mensaje '*' sin leerlo antes
+    m2 = client.post("/api/messages", json={
+        "body": "Revisar métricas de memoria",
+        "sender": "Usuario",
+        "recipient": "*",
+        "project_id": project,
+    }).json()
+    r_rep = client.post("/api/messages", json={
+        "body": "Me encargo yo",
+        "sender": "OpenCode",
+        "recipient": "Usuario",
+        "reply_to": m2["id"],
+        "kind": "answer",
+    })
+    assert r_rep.status_code == 201
+    conv_oc2 = client.get("/api/messages", params={"agent": "OpenCode"}).json()
+    conv_ag2 = client.get("/api/messages", params={"agent": "Antigravity"}).json()
+    assert any(m["id"] == m2["id"] and m["recipient"] == "OpenCode" for m in conv_oc2)
+    assert not any(m["id"] == m2["id"] for m in conv_ag2)

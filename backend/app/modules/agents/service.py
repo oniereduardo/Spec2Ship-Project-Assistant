@@ -441,13 +441,20 @@ def create_message(conn, *, body: str, sender: str, recipient: str, task_id=None
     # tarea/proyecto, se heredan del mensaje citado para que la respuesta
     # aparezca también en esa conversación.
     if reply_to is not None:
-        parent = conn.execute("SELECT project_id, task_id FROM messages WHERE id=?", (reply_to,)).fetchone()
+        parent = conn.execute("SELECT project_id, task_id, recipient FROM messages WHERE id=?", (reply_to,)).fetchone()
         if not parent:
             raise HTTPException(400, "El mensaje al que respondes no existe")
         if task_id is None and parent["task_id"] is not None:
             task_id = parent["task_id"]
         if project_id is None and parent["project_id"] is not None:
             project_id = parent["project_id"]
+        # Si el mensaje original iba a cualquier agente ('*') y un agente concreto lo responde, queda asignado a ese agente
+        if parent["recipient"] == "*" and sender != USER and sender not in INTERNAL_AGENTS:
+            conn.execute(
+                "UPDATE messages SET recipient=?, read_at=COALESCE(read_at, ?), read_by=COALESCE(read_by, ?) "
+                "WHERE id=? AND recipient='*'",
+                (sender, now(), sender, reply_to),
+            )
     if task_id and not project_id:
         t = conn.execute("SELECT project_id FROM tasks WHERE id=? AND deleted_at IS NULL", (task_id,)).fetchone()
         if not t:
@@ -797,6 +804,7 @@ class ReadIn(BaseModel):
 
 
 def mark_read(body: ReadIn):
+    claim_wildcard = body.reader != USER and body.reader not in INTERNAL_AGENTS
     with session() as conn:
         if body.ids:
             marks = ",".join("?" * len(body.ids))
@@ -805,8 +813,15 @@ def mark_read(body: ReadIn):
             latest = conn.execute(f"SELECT sender, recipient, MAX(created_at) AS last_at FROM messages WHERE id IN ({marks}) "
                                   "GROUP BY sender, recipient", tuple(body.ids)).fetchall()
             ts = now()
-            n = conn.execute(f"UPDATE messages SET read_at=?, read_by=? WHERE read_at IS NULL AND id IN ({marks})",
-                             (ts, body.reader, *body.ids)).rowcount
+            if claim_wildcard:
+                n = conn.execute(
+                    f"UPDATE messages SET read_at=?, read_by=?, recipient=CASE WHEN recipient='*' THEN ? ELSE recipient END "
+                    f"WHERE read_at IS NULL AND id IN ({marks})",
+                    (ts, body.reader, body.reader, *body.ids),
+                ).rowcount
+            else:
+                n = conn.execute(f"UPDATE messages SET read_at=?, read_by=? WHERE read_at IS NULL AND id IN ({marks})",
+                                 (ts, body.reader, *body.ids)).rowcount
             for r in latest:
                 if r["recipient"] == body.reader:
                     n += conn.execute("UPDATE messages SET read_at=?, read_by=? WHERE read_at IS NULL AND sender=? "
@@ -815,8 +830,15 @@ def mark_read(body: ReadIn):
         else:
             cond = "recipient=?" if body.reader == USER else "(recipient=? OR recipient='*')"
             extra = " AND task_id=?" if body.task_id else ""
-            n = conn.execute(f"UPDATE messages SET read_at=?, read_by=? WHERE read_at IS NULL AND {cond}{extra}",
-                             (now(), body.reader, body.reader, *([body.task_id] if body.task_id else []))).rowcount
+            if claim_wildcard:
+                n = conn.execute(
+                    f"UPDATE messages SET read_at=?, read_by=?, recipient=CASE WHEN recipient='*' THEN ? ELSE recipient END "
+                    f"WHERE read_at IS NULL AND {cond}{extra}",
+                    (now(), body.reader, body.reader, body.reader, *([body.task_id] if body.task_id else [])),
+                ).rowcount
+            else:
+                n = conn.execute(f"UPDATE messages SET read_at=?, read_by=? WHERE read_at IS NULL AND {cond}{extra}",
+                                 (now(), body.reader, body.reader, *([body.task_id] if body.task_id else []))).rowcount
     if n:
         publish("message.read", {"reader": body.reader, "count": n})
     return {"marked": n}
