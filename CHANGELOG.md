@@ -5,7 +5,7 @@ El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y e
 
 ## [Sin publicar]
 
-## [0.3.1] - 2026-12-10
+## [0.3.1] - 2026-12-20
 
 ### Añadido
 - **Salida de red por conexión de GitLab/GitHub (`S2S-126`):**
@@ -36,8 +36,27 @@ El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y e
   - En Ajustes › Sistema › Base de datos, «Preparar el acceso» crea tu usuario de PostgreSQL con una contraseña nueva y la base `spec2ship`, guarda la contraseña en `~/.pgpass` y reinicia Spec2Ship, que copia tus datos de SQLite.
   - Pide permiso con el diálogo del sistema: la contraseña de administrador en macOS (no hace falta con PostgreSQL de Homebrew) y polkit (`pkexec`) en Linux. Sin escritorio, el panel muestra el comando para la terminal.
   - La contraseña nunca va en la línea de comandos de ningún proceso.
+- **Proyectos lógicos y nuevo OnboardingWizard (`#1180`, `#1181`, `#1182`):**
+  - Modelo, migraciones SQLite/PostgreSQL, metodologías por proyecto lógico, endpoints y representación en el grafo.
+  - Pestaña *Ajustes › Configurar Proyectos* con autoconfiguración y estado por proyecto, más un `OnboardingWizard` modular de 8 pasos con detección real de 20 agentes, importación de reglas/skills y servidores MCP (incluyendo Codex TOML) y creación manual de guías.
+- **Memoria, artefactos y grafo en vivo (`S2S-104`, `S2S-089`):**
+  - Lecciones persistidas al cerrar tareas, búsqueda híbrida y acceso vía MCP y CLI (`orch docs`, `orch skills`, `orch artifact show`) a artefactos, guías y skills.
+  - Iluminación de arista principal → objetivo y pulso en nodos ante llamadas HTTP de agentes.
+- **Orquestación de autoejecución multi-agente y adaptadores CLI (`#1177`):**
+  - Cola FIFO, revisión cruzada, barrera de commit y bloqueos de archivos entre agentes.
+  - Ejecutor CLI sin interfaz configurable por proyecto en *Ajustes › Configurar agentes*: soporte para Antigravity CLI (`agy -p` priorizando el CLI real sobre el shim Electron del IDE), OpenCode (`opencode run --format json` heredando el modelo activo de la TUI), Kilo CLI (`kilo run --auto`), puente PTY + herramientas MCP (`check_inbox`, `reply_inbox`) para Freebuff CLI y agentes TUI.
+  - Formulario de añadir/editar agentes alineado con los 20 perfiles reales del backend (modos **Automático Hook/Plugin**, **MCP / CLI**, **Manual** y **Sin buzón**, y estado del binario CLI detectado).
+- **Chat interactivo con agentes (`S2S-103`, `#1177`):**
+  - Conversión de orientaciones del chat en tareas desde el panel y asignación automática de mensajes a «cualquier agente».
+  - Respuesta automática desde el chat con animación tipo WhatsApp persistente al cerrar/reabrir la ventana, estado real **En línea** / **Pensando** en tarjetas y cabecera del chat, respuestas limpias sin trazas de terminal ni duplicados y marcado de lectura en 1 s (incluidos mensajes largos).
 
 ### Corregido
+- **Chat y paneles laterales (`#1177`):**
+  - Eliminado el *tile blanking* en macOS al hacer scroll rápido en el panel del chat retirando el `backdrop-filter` redundante sobre `.liquid-glass.panel-overlay`.
+  - Corregido el cuelgue de `opencode run` eliminando `api.session.synthetic(...)` del plugin `orch-inbox.js` de OpenCode 2.x.
+  - Normalización y fusión de alias cortos (ej. `Kilo` → `Kilo CLI`) en `touch()` y `list_agents()` para evitar tarjetas duplicadas.
+- **Compatibilidad Windows, macOS y CI (`#1177`, `S2S-114`):**
+  - Imports opcionales de `fcntl`/`termios` en `runner.py`, rutas POSIX en `docs_router.py`, expansión segura `${ARGS[@]+"${ARGS[@]}"}` en `uninstall.sh` (Bash 3.2 en macOS), filtro de proyectos lógicos sin `path` en `bin/orch`, traducciones `errors_i18n.py` completas y aislamiento de `agent_runner_permissions` en tests.
 - **Windows: Spec2Ship no arrancaba tras el asistente de bienvenida si un proyecto tenía «·», tildes o ñ (`S2S-133`).** El asistente guardaba `project.json` con la codificación del sistema (cp1252) y el siguiente arranque fallaba al leerlo como UTF-8 («Application startup failed»). Ahora se guarda en UTF-8; los que ya estaban en cp1252 se leen y se reescriben en UTF-8 al arrancar, y un `project.json` ilegible ya no impide arrancar (se omite con un aviso en el log). Una prueba comprueba que ninguna lectura o escritura de texto del backend deja la codificación al sistema.
 - **Restablecer el acceso a PostgreSQL pide confirmación en el panel (`S2S-117`).** En Windows, «Restablecer la contraseña» cambiaba la contraseña de «postgres» y pasaba los datos a PostgreSQL sin dar opción de cancelar: la única pregunta era el aviso de UAC, y Windows no lo muestra cuando Spec2Ship se ejecuta como administrador. Ahora el panel explica qué va a pasar (contraseña nueva, reinicio y copia de proyectos y tareas; SQLite se conserva) y espera a que lo aceptes; si Spec2Ship es administrador, avisa de que el sistema no volverá a preguntar. Lo mismo para «Preparar el acceso» en macOS y Linux. El backend no hace nada sin esa confirmación.
 - **Salida por red concreta o proxy: la API de GitLab/GitHub ya no se corta (`S2S-126`).** Por la pasarela local, las peticiones HTTPS llevaban la cabecera `Host` de la pasarela (`127.0.0.1:<puerto>`) en lugar de la del servidor. Un servidor que cierra las peticiones a hosts desconocidos (nginx con `444`) cortaba la conexión sin responder: «el servidor o el proxy cortaron la conexión», en cualquier red y con cualquier proxy.
