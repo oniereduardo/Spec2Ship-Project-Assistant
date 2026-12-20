@@ -33,7 +33,7 @@ DEFAULT_RUNNER_COMMANDS: dict[str, list[str]] = {
     "Gemini CLI": ["gemini", "-p", "{prompt}"],
     "Codex CLI": ["codex", "exec", "{prompt}"],
     "Cursor": ["cursor-agent", "-p", "{prompt}"],
-    "Kilo CLI": ["kilo", "run", "{prompt}"],
+    "Kilo CLI": ["kilo", "run", "--auto", "{prompt}"],
     "Freebuff CLI": ["freebuff", "--trust-agents", "{prompt}"],
     "Aider": ["aider", "--yes-always", "--message", "{prompt}"],
     "Amp": ["amp", "-x", "{prompt}"],
