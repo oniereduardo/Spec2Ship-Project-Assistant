@@ -499,7 +499,7 @@ export default function ConfigureProjectsSection({ allProjects = [], reloadProje
               placeholder="/Users/.../Proyectos"
               style={{ ...inputStyle, flex: "1 1 260px" }}
             />
-            <PathBrowseButton mode="directory" initialPath={rootPath} onSelect={setRootPath} />
+            <PathBrowseButton mode="dir" initialPath={rootPath} onSelect={setRootPath} />
             <Btn primary type="button" onClick={runRootScan} loading={scanning} style={{ padding: "7px 14px", fontSize: 12 }}>
               {L("Escanear", "Scan")}
             </Btn>
