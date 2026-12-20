@@ -55,7 +55,7 @@ const TONE = {
 };
 
 /** Explica cuándo leerá el agente el mensaje y, si hace falta, cómo pedírselo. */
-function DeliveryHint({ to, pending }) {
+function DeliveryHint({ to, pending, autoWakeProject = null }) {
   const { lang, L } = useT();
   const { data } = useData("/api/agents", ["agent", "message"]);
   const toast = useToast();
@@ -153,6 +153,43 @@ function DeliveryHint({ to, pending }) {
             {L(
               `${to} está configurado sin buzón. Lo que escribas aquí se guarda solo como nota local.`,
               `${to} is configured without an inbox. Anything you write here is saved only as a local note.`,
+            )}
+          </>,
+        )}
+        <button
+          type="button"
+          onClick={() => {
+            try { localStorage.setItem(`orch-chat-hint:${to}`, "1"); } catch {}
+            setDismissed(true);
+          }}
+          style={{
+            padding: 0,
+            border: 0,
+            background: "transparent",
+            color: "var(--muted)",
+            fontSize: 14,
+            lineHeight: 1,
+            cursor: "pointer",
+            flex: "none",
+            position: "absolute",
+            top: 6,
+            right: 8,
+          }}
+        >
+          ×
+        </button>
+      </div>
+    );
+  }
+  if (autoWakeProject) {
+    return (
+      <div style={{ position: "relative" }}>
+        {box(
+          "ok",
+          <>
+            {L(
+              `● Respuesta automática por CLI · Al enviar un mensaje, ${to} se despertará automáticamente en ${autoWakeProject} y responderá aquí.`,
+              `● Automatic CLI reply · Sending a message automatically wakes ${to} in ${autoWakeProject} and streams its reply here.`,
             )}
           </>,
         )}
@@ -439,6 +476,13 @@ export default function Chat({
           );
         } else if (msg.event === "runner.done" && p.run_id) {
           setLiveRun((cur) => (cur && cur.id === p.run_id ? null : cur));
+        } else if (msg.event === "runner.error" && p.agent === watchAgent && p.message) {
+          setLiveRun(null);
+          toast(
+            L(`No se pudo despertar a ${watchAgent}`, `Could not wake ${watchAgent}`),
+            p.message,
+            true,
+          );
         }
       } catch {
         /* ignore */
@@ -1123,7 +1167,7 @@ export default function Chat({
           : { display: "flex", flexDirection: "column", gap: 12 }
       }
     >
-      <DeliveryHint to={to} pending={pending} />
+      <DeliveryHint to={to} pending={pending} autoWakeProject={autoWakeProject} />
       <div
         style={{
           border: "1px solid var(--line)",
