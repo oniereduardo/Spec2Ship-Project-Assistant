@@ -8,6 +8,7 @@ Reglas de seguridad:
 from __future__ import annotations
 
 import asyncio
+import fcntl
 import json
 import os
 import queue
@@ -15,7 +16,9 @@ import re
 import select
 import shutil
 import signal
+import struct
 import subprocess
+import termios
 import threading
 import time
 import uuid
@@ -420,16 +423,23 @@ def _stream_pty_run(
             _reply_events[int(reply_to_message_id)] = reply_ev
 
     prompt_sent = False
+    first_output_m: float | None = None
     started_m = time.monotonic()
     buf = ""
+    prompt_norm = prompt_text.strip()
 
     def _flush_lines(chunk_text: str) -> None:
-        nonlocal buf
+        nonlocal buf, first_output_m
+        if first_output_m is None and chunk_text.strip():
+            first_output_m = time.monotonic()
         buf += chunk_text.replace("\r\n", "\n").replace("\r", "\n")
         while "\n" in buf:
             raw_ln, buf = buf.split("\n", 1)
             clean = _strip_ansi(raw_ln).strip()
             if not clean:
+                continue
+            # Evitar mostrar el eco de nuestro propio prompt inyectado en el PTY
+            if prompt_norm and (clean == prompt_norm or prompt_norm in clean):
                 continue
             with _lock:
                 r = _runs.get(run_id)
@@ -449,10 +459,17 @@ def _stream_pty_run(
                 _terminate_proc(proc)
                 break
 
-            # Enviar el prompt en cuanto el TUI emita algo o pasen 0.8 s de arranque
-            if not prompt_sent and prompt_text and (time.monotonic() - started_m >= 0.8 or buf):
+            # Esperar a que el TUI haya arrancado y montado su input (salida inicial + 1.2 s o máx. 4 s)
+            now_m = time.monotonic()
+            ready_to_send = (
+                (first_output_m is not None and (now_m - first_output_m) >= 1.2)
+                or (now_m - started_m) >= 4.0
+            )
+            if not prompt_sent and prompt_text and ready_to_send:
                 try:
-                    os.write(master_fd, (prompt_text + "\r").encode("utf-8", errors="ignore"))
+                    os.write(master_fd, prompt_text.encode("utf-8", errors="ignore"))
+                    time.sleep(0.15)
+                    os.write(master_fd, b"\r")
                 except OSError:
                     pass
                 prompt_sent = True
@@ -575,10 +592,16 @@ def start_run(
         if use_pty and _pty is not None:
             master_fd, slave_fd = _pty.openpty()
             try:
+                # Dar tamaño real de terminal (40x120) y TERM para que TUIs (Ink/Freebuff) monten su input
+                try:
+                    fcntl.ioctl(slave_fd, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 120, 0, 0))
+                except OSError:
+                    pass
+                pty_env = {**env, "TERM": "xterm-256color", "COLUMNS": "120", "LINES": "40"}
                 proc = subprocess.Popen(
                     exec_argv,
                     cwd=str(proj_path),
-                    env=env,
+                    env=pty_env,
                     stdin=slave_fd,
                     stdout=slave_fd,
                     stderr=slave_fd,
