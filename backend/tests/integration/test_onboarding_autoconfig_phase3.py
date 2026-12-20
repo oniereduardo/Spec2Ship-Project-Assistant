@@ -155,3 +155,21 @@ def test_rules_import_strips_spec2ship_block_dedups_and_never_touches_core_rules
     # 5. Visible en /api/docs (y por tanto en MCP list_docs/read_doc)
     docs = client.get("/api/docs").json()
     assert any(d["path"].startswith("user-rules/") for d in docs)
+
+
+def test_manual_doc_creation_via_post_api_docs_file(client) -> None:
+    """Creación manual de guías y reglas desde el panel (POST /api/docs/file)."""
+    r_glob = client.post(
+        "/api/docs/file",
+        json={"title": "Guía de diseño UI", "scope": "global", "content": "Usar tipografía clara."},
+    )
+    assert r_glob.status_code == 201, r_glob.text
+    assert r_glob.json()["path"] == "user-rules/guia-de-diseno-ui.md"
+
+    r_proj = client.post(
+        "/api/docs/file",
+        json={"title": "Regla local Alpha", "scope": "project", "project_id": "alpha", "content": "Sin secretos."},
+    )
+    assert r_proj.status_code == 201, r_proj.text
+    assert r_proj.json()["path"] == "projects/alpha/rules/regla-local-alpha.md"
+

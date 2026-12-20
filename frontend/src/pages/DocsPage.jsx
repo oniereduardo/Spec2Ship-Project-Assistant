@@ -3,16 +3,56 @@ import { api, qs } from "@/core/api";
 import { useData, useToast } from "@/core/live";
 import { useT } from "@/core/i18n";
 import Icon from "@/shared/components/Icons";
-import { GlassTabs } from "@/shared/components/Form";
+import { Btn, Field, GlassTabs, Modal, inputStyle } from "@/shared/components/Form";
 import Markdown from "@/shared/components/Markdown";
 import { ErrorLine } from "@/shared/components/Shared";
 
 export default function Docs({ project, projects, arg, go, setCrumb }) {
   const { L } = useT();
   const toast = useToast();
-  const { data: docs, error } = useData("/api/docs", ["doc"]);
+  const { data: docs, error, reload: reloadDocs } = useData("/api/docs", ["doc"]);
   const [mode, setMode] = useState("read");
   const [drafts, setDrafts] = useState({});
+  const [createOpen, setCreateOpen] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [newDoc, setNewDoc] = useState({
+    title: "",
+    scope: project && project !== "all" ? "project" : "global",
+    project_id: project && project !== "all" ? project : (projects[0]?.id || ""),
+    filename: "",
+    content: "",
+  });
+
+  const handleCreateDoc = async (e) => {
+    e.preventDefault();
+    if (!newDoc.title.trim()) return;
+    setCreating(true);
+    try {
+      const created = await api.post("/api/docs/file", {
+        title: newDoc.title.trim(),
+        scope: newDoc.scope,
+        project_id: newDoc.scope === "project" ? newDoc.project_id : "",
+        filename: newDoc.filename.trim(),
+        content: newDoc.content,
+      });
+      await reloadDocs?.();
+      setCreateOpen(false);
+      setNewDoc({
+        title: "",
+        scope: project && project !== "all" ? "project" : "global",
+        project_id: project && project !== "all" ? project : (projects[0]?.id || ""),
+        filename: "",
+        content: "",
+      });
+      toast(L("Guía o regla creada", "Guide or rule created"), created.name);
+      go("docs", created.path);
+      setMode("edit");
+    } catch (err) {
+      toast(L("No se pudo crear el documento", "Could not create document"), err.message, true);
+    } finally {
+      setCreating(false);
+    }
+  };
 
   const groups = useMemo(() => {
     if (!docs) return [];
@@ -89,6 +129,24 @@ export default function Docs({ project, projects, arg, go, setCrumb }) {
           background: "var(--card)",
         }}
       >
+        <div style={{ padding: "0 6px 10px" }}>
+          <Btn
+            primary
+            type="button"
+            onClick={() => {
+              setNewDoc((cur) => ({
+                ...cur,
+                scope: project && project !== "all" ? "project" : "global",
+                project_id: project && project !== "all" ? project : (projects[0]?.id || ""),
+              }));
+              setCreateOpen(true);
+            }}
+            style={{ width: "100%", justifyContent: "center", padding: "7px 10px", fontSize: 12 }}
+          >
+            <Icon name="plus" size={12} stroke={2.2} />
+            {L("Nueva guía o regla", "New guide or rule")}
+          </Btn>
+        </div>
         {error && <ErrorLine text={error} />}
         {!docs &&
           Array.from({ length: 8 }).map((_, i) => (
@@ -337,6 +395,79 @@ export default function Docs({ project, projects, arg, go, setCrumb }) {
           </div>
         )}
       </div>
+
+      {createOpen && (
+        <Modal
+          title={L("Nueva guía o regla", "New guide or rule")}
+          onClose={() => setCreateOpen(false)}
+          width={560}
+        >
+          <form onSubmit={handleCreateDoc} style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+            <Field label={L("Título", "Title")}>
+              <input
+                required
+                value={newDoc.title}
+                onChange={(e) => setNewDoc((c) => ({ ...c, title: e.target.value }))}
+                placeholder={L("Ej. Guía de estilo de APIs REST", "E.g. REST API style guide")}
+                style={inputStyle}
+              />
+            </Field>
+            <div style={{ display: "grid", gridTemplateColumns: newDoc.scope === "project" ? "1fr 1fr" : "1fr", gap: 10 }}>
+              <Field label={L("Ámbito", "Scope")}>
+                <select
+                  value={newDoc.scope}
+                  onChange={(e) => setNewDoc((c) => ({ ...c, scope: e.target.value }))}
+                  style={inputStyle}
+                >
+                  <option value="global">{L("Global (user-rules)", "Global (user-rules)")}</option>
+                  {projects.length > 0 && (
+                    <option value="project">{L("Proyecto específico", "Specific project")}</option>
+                  )}
+                </select>
+              </Field>
+              {newDoc.scope === "project" && (
+                <Field label={L("Proyecto", "Project")}>
+                  <select
+                    required
+                    value={newDoc.project_id}
+                    onChange={(e) => setNewDoc((c) => ({ ...c, project_id: e.target.value }))}
+                    style={inputStyle}
+                  >
+                    {projects.map((p) => (
+                      <option key={p.id} value={p.id}>{p.name}</option>
+                    ))}
+                  </select>
+                </Field>
+              )}
+            </div>
+            <Field label={L("Nombre de archivo (opcional)", "File name (optional)")}>
+              <input
+                value={newDoc.filename}
+                onChange={(e) => setNewDoc((c) => ({ ...c, filename: e.target.value }))}
+                placeholder={L("Se genera automáticamente desde el título", "Generated automatically from title")}
+                style={inputStyle}
+              />
+            </Field>
+            <Field label={L("Contenido inicial (Markdown)", "Initial content (Markdown)")}>
+              <textarea
+                rows={7}
+                value={newDoc.content}
+                onChange={(e) => setNewDoc((c) => ({ ...c, content: e.target.value }))}
+                placeholder={L("Describe convenciones, decisiones o reglas obligatorias…", "Describe conventions, decisions, or mandatory rules…")}
+                style={{ ...inputStyle, fontFamily: "var(--mono)", fontSize: 12.5, resize: "vertical" }}
+              />
+            </Field>
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 4 }}>
+              <Btn type="button" variant="ghost" onClick={() => setCreateOpen(false)}>
+                {L("Cancelar", "Cancel")}
+              </Btn>
+              <Btn primary type="submit" loading={creating}>
+                {L("Crear documento", "Create document")}
+              </Btn>
+            </div>
+          </form>
+        </Modal>
+      )}
     </section>
   );
 }

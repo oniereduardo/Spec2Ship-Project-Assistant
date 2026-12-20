@@ -100,6 +100,57 @@ def write_doc(body: DocWrite):
     return m
 
 
+from pydantic import BaseModel as _BaseModel, Field as _Field
+from typing import Literal as _Literal
+
+
+class DocCreate(_BaseModel):
+    title: str = _Field(..., min_length=1, max_length=200)
+    scope: _Literal["global", "project"] = "global"
+    project_id: str = ""
+    filename: str = ""
+    content: str = ""
+
+
+@router.post("/file", status_code=201)
+def create_doc(body: DocCreate):
+    """Crea una nueva guía o regla Markdown manualmente desde el panel (user-rules/ o projects/<id>/rules/)."""
+    import re as _re
+
+    raw_name = (body.filename or body.title).strip().lower()
+    if raw_name.endswith(".md"):
+        raw_name = raw_name[:-3]
+    for a, b in zip("áéíóúüñ", "aeiouun"):
+        raw_name = raw_name.replace(a, b)
+    slug = _re.sub(r"[^a-z0-9]+", "-", raw_name).strip("-")[:80] or "nueva-regla"
+
+    if body.scope == "project":
+        pid = body.project_id.strip()
+        if not pid:
+            raise HTTPException(400, "Selecciona un proyecto para guardar la regla")
+        rel = f"projects/{pid}/rules/{slug}.md"
+    else:
+        rel = f"user-rules/{slug}.md"
+
+    p = _safe(rel)
+    if p.exists():
+        raise HTTPException(409, f"Ya existe una guía o regla en {rel}")
+
+    text = body.content.strip()
+    if not text:
+        text = f"# {body.title.strip()}\n\n"
+    elif not text.startswith("# "):
+        text = f"# {body.title.strip()}\n\n{text}\n"
+    else:
+        text = text + "\n"
+
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(text, encoding="utf-8")
+    m = _meta(p)
+    publish("doc.created", m)
+    return m
+
+
 @router.delete("/file")
 def delete_doc(path: str):
     p = _safe(path)

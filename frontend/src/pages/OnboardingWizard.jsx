@@ -23,19 +23,23 @@ import AutoconfigVerifyStep from '@/features/onboarding/steps/AutoconfigVerifySt
 
 const STEP_NAMES_ES = [
   "Bienvenida",
-  "Proyectos",
+  "Proyectos lógicos",
+  "Repositorios",
   "Agentes",
   "Integraciones",
-  "Reglas",
+  "MCPs",
+  "Guías y reglas",
   "Listo",
 ];
 import { InsideLabel, ScanRootNotice, preselect } from "@/features/projects/components/ScanNotice";
 const STEP_NAMES_EN = [
   "Welcome",
-  "Projects",
+  "Logical projects",
+  "Repositories",
   "Agents",
   "Integrations",
-  "Rules",
+  "MCPs",
+  "Guides & rules",
   "All set",
 ];
 const PACK_EN = {
@@ -339,7 +343,7 @@ export default function Onboarding({
   const [analyzers, setAnalyzers] = useState({});
   const [registeredProjectIds, setRegisteredProjectIds] = useState([]);
   const [logicalDrafts, setLogicalDrafts] = useState([
-    { tempId: "lp-init", name: "", project_type: "web_app", methodology_key: "spec_driven", domain_context: "", layers: [{ kind: "backend", stack: "", analyzer: "auto" }] },
+    { tempId: "lp-init", name: "", project_type: "web_app", methodology_key: "spec_driven", domain_context: "", color: "#7C7CF0", layers: [{ kind: "backend", stack: "FastAPI (Python)", analyzer: "python" }] },
   ]);
   const [repoLinks, setRepoLinks] = useState({});
   const [selectedMcps, setSelectedMcps] = useState([]);
@@ -443,10 +447,52 @@ export default function Onboarding({
     update({ language: code }).catch(() => {});
   };
 
-  const continueFromWelcome = async (override) => {
+  const autoSuggestLinks = useCallback((reposList, draftsList) => {
+    const named = (draftsList || []).filter((d) => (d.name || "").trim());
+    if (!named.length || !reposList?.length) return;
+    setRepoLinks((prev) => {
+      const next = { ...prev };
+      for (const r of reposList) {
+        if (next[r.path]?.logical_project_id) continue;
+        const an = String(r.detected_analyzer || "").toLowerCase();
+        const st = String(r.stack || "").toLowerCase();
+        const lk = String(r.layer_kind || "").toLowerCase();
+        const rname = String(r.name || "").toLowerCase();
+        const scored = named.map((lp) => {
+          let sc = 0;
+          let bestLayer = lk;
+          let reason = "";
+          const lpName = lp.name.trim().toLowerCase();
+          if (lpName && (rname.includes(lpName) || lpName.includes(rname))) {
+            sc += 3;
+            reason = lp.name.trim();
+          }
+          for (const ly of lp.layers || []) {
+            let lsc = 0;
+            if (an && an !== "auto" && ly.analyzer && ly.analyzer === an) lsc += 4;
+            if (st && ly.stack && ly.stack.toLowerCase().includes(st.split(" ")[0])) lsc += 3;
+            if (lk && ly.kind && lk === ly.kind) lsc += 2;
+            if (lsc > sc) {
+              sc = lsc;
+              bestLayer = ly.kind || lk;
+              reason = ly.stack || ly.kind;
+            }
+          }
+          return { sc, id: lp.tempId, layer_kind: bestLayer, reason };
+        }).filter((x) => x.sc > 0).sort((a, b) => b.sc - a.sc);
+        if (scored.length === 1 || (scored.length > 1 && scored[0].sc > scored[1].sc)) {
+          next[r.path] = { logical_project_id: scored[0].id, layer_kind: scored[0].layer_kind, reason: scored[0].reason };
+        } else if (!next[r.path]) {
+          next[r.path] = { logical_project_id: "", layer_kind: lk, reason: "" };
+        }
+      }
+      return next;
+    });
+  }, []);
+
+  const scanWorkspacePath = async (override) => {
     const target = typeof override === "string" ? override : path;
     if (typeof override === "string") setPath(override);
-    await update({ language: lang }).catch(() => {});
     setScanning(true);
     try {
       const r = await api.post("/api/onboarding/scan", { path: target });
@@ -454,21 +500,37 @@ export default function Onboarding({
       setScanInfo(r);
       setSel(Object.fromEntries(r.found.map((f) => [f.path, preselect(f)])));
       setAnalyzers(Object.fromEntries(r.found.map((f) => [f.path, "auto"])));
-      setStep(1);
+      autoSuggestLinks(r.found, logicalDrafts);
+      return true;
     } catch (e) {
       toast(
         L("No se pudo escanear la carpeta", "Could not scan folder"),
         e.message,
         true,
       );
+      return false;
     } finally {
       setScanning(false);
     }
   };
 
+  const continueFromWelcome = async () => {
+    await update({ language: lang }).catch(() => {});
+    setStep(1);
+  };
+
+  const continueFromLogicalProjects = async () => {
+    if (!found.length && path.trim()) {
+      await scanWorkspacePath(path);
+    } else {
+      autoSuggestLinks(found, logicalDrafts);
+    }
+    setStep(2);
+  };
+
   const continueFromProjects = () => {
     if (!ruleProject && chosen[0]) setRuleProject(chosen[0].name);
-    setStep(2);
+    setStep(3);
   };
 
   const testIntegration = async (item) => {
@@ -826,6 +888,7 @@ export default function Onboarding({
   const configuredIntegrations = integrations.filter((i) => i.configured);
 
   if (applyPhase !== "idle") {
+    const pct = applyPhase === "done" ? 100 : Math.min(92, 18 + applyLog.length * 16);
     return (
       <div
         role="dialog"
@@ -835,103 +898,106 @@ export default function Onboarding({
           position: "fixed",
           inset: 0,
           zIndex: 75,
-          background: "var(--bg)",
-          display: "grid",
-          placeItems: "center",
-          padding: 24,
+          background:
+            "radial-gradient(ellipse 70% 55% at 50% 28%, rgba(124,124,240,.14), transparent 72%), var(--bg)",
+          backdropFilter: "blur(24px)",
+          WebkitBackdropFilter: "blur(24px)",
+          display: "flex",
+          flexDirection: "column",
+          alignItems: "center",
+          justifyContent: "center",
+          padding: "32px 24px",
         }}
       >
         <div
-          className="glass-strong"
           style={{
             width: "100%",
-            maxWidth: 500,
-            borderRadius: 18,
-            padding: "32px 30px",
+            maxWidth: 460,
             display: "flex",
             flexDirection: "column",
-            alignItems: "center",
-            gap: 18,
-            textAlign: "center",
+            gap: 24,
           }}
         >
-          {applyPhase === "done" ? (
-            <div className="ob-success-ring" aria-hidden="true">
-              <svg
-                width="34"
-                height="34"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="#2FB67C"
-                strokeWidth="2.6"
-                strokeLinecap="round"
-                strokeLinejoin="round"
+          <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
+            {applyPhase === "done" ? (
+              <div className="ob-success-ring" aria-hidden="true" style={{ width: 42, height: 42 }}>
+                <svg
+                  width="22"
+                  height="22"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="#2FB67C"
+                  strokeWidth="2.6"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <path className="ob-success-check" d="M5 13l4 4L19 7" />
+                </svg>
+              </div>
+            ) : (
+              <div
+                style={{
+                  width: 42,
+                  height: 42,
+                  borderRadius: 12,
+                  display: "grid",
+                  placeItems: "center",
+                  background: "rgba(124,124,240,.14)",
+                }}
               >
-                <path className="ob-success-check" d="M5 13l4 4L19 7" />
-              </svg>
+                <Logo size={24} />
+              </div>
+            )}
+            <div style={{ flex: 1 }}>
+              <h2
+                style={{
+                  margin: 0,
+                  fontSize: 21,
+                  fontWeight: 600,
+                  letterSpacing: "-0.02em",
+                  color: applyPhase === "done" ? "#2FB67C" : "var(--fg)",
+                }}
+              >
+                {applyPhase === "done"
+                  ? L("Todo listo", "All set")
+                  : L("Preparando tu entorno", "Setting up your workspace")}
+              </h2>
+              <p style={{ margin: "4px 0 0", fontSize: 13.5, color: "var(--muted)", lineHeight: 1.45 }}>
+                {applyPhase === "done"
+                  ? L("Abriendo tu panel de control…", "Opening your dashboard…")
+                  : applyCurrent}
+              </p>
             </div>
-          ) : (
+          </div>
+
+          {/* Barra de progreso continua sin bordes pesados */}
+          <div
+            style={{
+              width: "100%",
+              height: 3,
+              borderRadius: 999,
+              background: "var(--line)",
+              overflow: "hidden",
+            }}
+          >
             <div
               style={{
-                width: 60,
-                height: 60,
-                borderRadius: "50%",
-                display: "grid",
-                placeItems: "center",
-                background: "rgba(124,124,240,.14)",
-                border: "1px solid rgba(124,124,240,.35)",
+                width: `${pct}%`,
+                height: "100%",
+                borderRadius: 999,
+                background: applyPhase === "done" ? "#2FB67C" : "var(--acc)",
+                transition: "width 420ms cubic-bezier(0.22, 1, 0.36, 1), background 300ms ease",
               }}
-            >
-              <Logo size={32} />
-            </div>
-          )}
-
-          <div>
-            <h2
-              style={{
-                margin: 0,
-                fontSize: 20,
-                fontWeight: 600,
-                letterSpacing: "-.015em",
-                color: applyPhase === "done" ? "#2FB67C" : "var(--fg)",
-              }}
-            >
-              {applyPhase === "done"
-                ? L(
-                    "Configuración aplicada correctamente",
-                    "Configuration applied successfully",
-                  )
-                : L("Aplicando configuración…", "Applying configuration…")}
-            </h2>
-            <p
-              style={{
-                margin: "6px 0 0",
-                fontSize: 13,
-                color: "var(--muted)",
-                lineHeight: 1.5,
-              }}
-            >
-              {applyPhase === "done"
-                ? L(
-                    "Redirigiendo a tu Dashboard…",
-                    "Taking you to your Dashboard…",
-                  )
-                : applyCurrent}
-            </p>
+            />
           </div>
 
           {applyLog.length > 0 && (
             <div
               style={{
-                width: "100%",
-                border: "1px solid var(--line)",
-                borderRadius: 11,
-                background: "var(--bg)",
-                padding: "10px 14px",
                 display: "flex",
                 flexDirection: "column",
-                gap: 6,
-                textAlign: "left",
+                gap: 10,
+                paddingLeft: 4,
               }}
             >
               {applyLog.map((line, i) => (
@@ -940,15 +1006,16 @@ export default function Onboarding({
                   style={{
                     display: "flex",
                     alignItems: "center",
-                    gap: 8,
-                    fontSize: 12,
-                    color: "var(--fg)",
+                    gap: 10,
+                    fontSize: 13,
+                    color: i === applyLog.length - 1 ? "var(--fg)" : "var(--muted)",
+                    transition: "opacity 240ms ease, color 240ms ease",
                   }}
                 >
                   <Icon
                     name="check"
-                    size={13}
-                    stroke={2.5}
+                    size={14}
+                    stroke={2.4}
                     style={{ color: "#2FB67C", flex: "none" }}
                   />
                   <span>{line}</span>
@@ -1296,177 +1363,45 @@ export default function Onboarding({
                 </div>
               </div>
 
-              <div
-                style={{
-                  display: "grid",
-                  gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))",
-                  gap: 16,
-                }}
-              >
-                <div style={{ display: "flex", flexDirection: "column", gap: 7 }}>
-                  <span style={{ fontWeight: 500, fontSize: 12.5 }}>
-                    {L("Aprobación de planes por agentes", "Agent plan approval")}
-                  </span>
-                  <div
-                    role="radiogroup"
-                    style={{
-                      display: "flex",
-                      padding: 3,
-                      borderRadius: 8,
-                      background: "var(--elev)",
-                      gap: 2,
-                    }}
-                  >
-                    {[
-                      ["never", L("Nunca", "Never")],
-                      ["high", L("Alta y crítica", "High & critical")],
-                      ["always", L("Siempre", "Always")],
-                    ].map(([v, lbl]) => (
-                      <button
-                        key={v}
-                        type="button"
-                        role="radio"
-                        aria-checked={planReview === v}
-                        className={`seg ${planReview === v ? "on" : ""}`}
-                        onClick={() => setPlanReview(v)}
-                        style={{
-                          flex: 1,
-                          padding: "6px 8px",
-                          borderRadius: 6,
-                          fontSize: 12,
-                          color: planReview === v ? "var(--fg)" : "var(--muted)",
-                        }}
-                      >
-                        {lbl}
-                      </button>
-                    ))}
-                  </div>
-                  <span style={{ fontSize: 11.5, color: "var(--muted)", lineHeight: 1.45 }}>
-                    {planReview === "never"
-                      ? L(
-                          "Los agentes implementan directamente tras planificar.",
-                          "Agents implement directly after planning.",
-                        )
-                      : planReview === "always"
-                        ? L(
-                            "Cada tarea nueva espera tu visto bueno antes de escribir código.",
-                            "Every task waits for your go-ahead before writing code.",
-                          )
-                        : L(
-                            "Recomendado: solo las tareas de complejidad alta y crítica piden tu visto bueno.",
-                            "Recommended: only high and critical complexity tasks ask for approval.",
-                          )}
-                  </span>
-                </div>
-
-                <label
-                  style={{
-                    display: "flex",
-                    alignItems: "flex-start",
-                    gap: 10,
-                    padding: "11px 13px",
-                    borderRadius: 10,
-                    border: "1px solid var(--line)",
-                    background: "var(--bg)",
-                    cursor: "pointer",
-                    alignSelf: "start",
-                    marginTop: 22,
-                  }}
-                >
-                  <input
-                    type="checkbox"
-                    checked={wantNotif}
-                    onChange={(e) => setWantNotif(e.target.checked)}
-                    style={{ accentColor: "var(--acc)", width: 15, height: 15, marginTop: 2 }}
-                  />
-                  <span style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-                    <span style={{ fontWeight: 500, fontSize: 12.5 }}>
-                      {L("Activar notificaciones de agentes", "Enable agent notifications")}
-                    </span>
-                    <span style={{ fontSize: 11.5, color: "var(--muted)", lineHeight: 1.45 }}>
-                      {L(
-                        "Te avisa cuando un agente hace una pregunta, pide aprobar un plan o fallan los tests.",
-                        "Alerts you when an agent asks a question, awaits plan approval, or tests fail.",
-                      )}
-                    </span>
-                  </span>
-                </label>
-              </div>
-
-              <div
+              <label
                 style={{
                   display: "flex",
-                  flexDirection: "column",
-                  gap: 7,
+                  alignItems: "flex-start",
+                  gap: 10,
+                  padding: "12px 14px",
+                  borderRadius: 10,
+                  border: "1px solid var(--line)",
+                  background: "var(--bg)",
+                  cursor: "pointer",
                   maxWidth: 580,
                 }}
               >
-                <label
-                  htmlFor="ob-folder"
-                  style={{ fontWeight: 500, fontSize: 12.5 }}
-                >
-                  {L("¿Dónde están tus proyectos?", "Where are your projects?")}
-                </label>
-                <div style={{ display: "flex", gap: 8 }}>
-                  <span
-                    style={{
-                      flex: 1,
-                      display: "flex",
-                      alignItems: "center",
-                      border: "1px solid var(--line)",
-                      borderRadius: 8,
-                      background: "var(--bg)",
-                      overflow: "hidden",
-                    }}
-                  >
-                    <span
-                      style={{
-                        padding: "0 10px",
-                        color: "var(--muted)",
-                        display: "grid",
-                        placeItems: "center",
-                      }}
-                    >
-                      <Icon name="folder" size={15} />
-                    </span>
-                    <input
-                      id="ob-folder"
-                      className="mono"
-                      value={path}
-                      onChange={(e) => setPath(e.target.value)}
-                      onKeyDown={(e) =>
-                        e.key === "Enter" && continueFromWelcome()
-                      }
-                      style={{
-                        flex: 1,
-                        border: 0,
-                        outline: "none",
-                        background: "transparent",
-                        padding: "10px 10px 10px 0",
-                        fontSize: 13,
-                      }}
-                    />
+                <input
+                  type="checkbox"
+                  checked={wantNotif}
+                  onChange={(e) => setWantNotif(e.target.checked)}
+                  style={{ accentColor: "var(--acc)", width: 15, height: 15, marginTop: 2 }}
+                />
+                <span style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+                  <span style={{ fontWeight: 500, fontSize: 12.5 }}>
+                    {L("Activar notificaciones de agentes", "Enable agent notifications")}
                   </span>
-                  <PathBrowseButton
-                    mode="dir"
-                    value={path}
-                    onSelect={(selected) => setPath(selected)}
-                    title={L("Selecciona la carpeta de proyectos", "Select projects folder")}
-                    style={{ padding: "0 14px", borderRadius: 8 }}
-                  />
-                </div>
-                <span style={{ fontSize: 12, color: "var(--muted)" }}>
-                  {L(
-                    "Buscaremos un nivel dentro de esta carpeta. Nada sale de tu equipo.",
-                    "We will scan one level inside this folder. Nothing leaves your machine.",
-                  )}
+                  <span style={{ fontSize: 11.5, color: "var(--muted)", lineHeight: 1.45 }}>
+                    {L(
+                      "Te avisa cuando un agente hace una pregunta, pide aprobar un plan o fallan los tests.",
+                      "Alerts you when an agent asks a question, awaits plan approval, or tests fail.",
+                    )}
+                  </span>
                 </span>
-              </div>
-              <LogicalProjectsStep drafts={logicalDrafts} setDrafts={setLogicalDrafts} />
+              </label>
             </>
           )}
 
           {step === 1 && (
+            <LogicalProjectsStep drafts={logicalDrafts} setDrafts={setLogicalDrafts} />
+          )}
+
+          {step === 2 && (
             <>
               <div>
                 <h2
@@ -1610,18 +1545,67 @@ export default function Onboarding({
               {chosen.length > 0 && logicalDrafts.some((d) => (d.name || "").trim()) && (
                 <RepoLinkStep
                   selectedRepos={chosen}
-                  logicalOptions={logicalDrafts.filter((d) => (d.name || "").trim()).map((d) => ({ id: d.tempId, name: d.name.trim() }))}
+                  logicalOptions={logicalDrafts.filter((d) => (d.name || "").trim()).map((d) => ({ id: d.tempId, name: d.name.trim(), color: d.color }))}
                   linksByPath={repoLinks}
                   onChangeLink={(p, next) => setRepoLinks((cur) => ({ ...cur, [p]: next }))}
                   onUncheckRepo={(p) => setSel((cur) => ({ ...cur, [p]: false }))}
-                  onBackToStep1={() => setStep(0)}
+                  onBackToStep1={() => setStep(1)}
                 />
               )}
+              <div style={{ display: "flex", gap: 8, alignItems: "center", marginTop: 6, flexWrap: "wrap" }}>
+                <span style={{ flex: "1 1 240px", display: "flex", alignItems: "center", border: "1px solid var(--line)", borderRadius: 8, background: "var(--bg)", overflow: "hidden" }}>
+                  <span style={{ padding: "0 10px", color: "var(--muted)", display: "grid", placeItems: "center" }}>
+                    <Icon name="folder" size={14} />
+                  </span>
+                  <input
+                    className="mono"
+                    value={path}
+                    onChange={(e) => setPath(e.target.value)}
+                    onKeyDown={(e) => e.key === "Enter" && scanWorkspacePath()}
+                    style={{ flex: 1, padding: "7px 8px 7px 0", fontSize: 12.5, background: "transparent", border: "none" }}
+                  />
+                </span>
+                <PathBrowseButton mode="dir" value={path} onSelect={(selected) => { setPath(selected); scanWorkspacePath(selected); }} style={{ padding: "7px 12px", borderRadius: 8 }} />
+                <button type="button" className="hv" disabled={scanning} onClick={() => scanWorkspacePath()} style={{ padding: "7px 12px", borderRadius: 8, border: "1px solid var(--line)", fontSize: 12, fontWeight: 500 }}>
+                  {scanning ? L("Escaneando…", "Scanning…") : L("Reescanear", "Rescan")}
+                </button>
+              </div>
             </>
           )}
 
-          {step === 2 && (
+          {step === 3 && (
             <>
+              <div style={{ display: "flex", flexDirection: "column", gap: 7, padding: "12px 14px", borderRadius: 10, border: "1px solid var(--line)", background: "var(--card)" }}>
+                <span style={{ fontWeight: 600, fontSize: 12.5 }}>
+                  {L("Aprobación de planes por agentes", "Agent plan approval")}
+                </span>
+                <div role="radiogroup" style={{ display: "flex", padding: 3, borderRadius: 8, background: "var(--elev)", gap: 2, maxWidth: 420 }}>
+                  {[
+                    ["never", L("Nunca", "Never")],
+                    ["high", L("Alta y crítica", "High & critical")],
+                    ["always", L("Siempre", "Always")],
+                  ].map(([v, lbl]) => (
+                    <button
+                      key={v}
+                      type="button"
+                      role="radio"
+                      aria-checked={planReview === v}
+                      className={`seg ${planReview === v ? "on" : ""}`}
+                      onClick={() => setPlanReview(v)}
+                      style={{ flex: 1, padding: "6px 8px", borderRadius: 6, fontSize: 12, color: planReview === v ? "var(--fg)" : "var(--muted)" }}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
+                <span style={{ fontSize: 11.5, color: "var(--muted)" }}>
+                  {planReview === "never"
+                    ? L("Los agentes implementan directamente tras planificar.", "Agents implement directly after planning.")
+                    : planReview === "always"
+                      ? L("Cada tarea nueva espera tu visto bueno antes de escribir código.", "Every task waits for your go-ahead before writing code.")
+                      : L("Recomendado: solo las tareas de complejidad alta y crítica piden tu visto bueno.", "Recommended: only high and critical complexity tasks ask for approval.")}
+                </span>
+              </div>
               <div>
                 <h2
                   style={{
@@ -1747,10 +1731,8 @@ export default function Onboarding({
                   alignContent: "start",
                 }}
               >
-                {AGENT_PRESETS.map((p) => {
-                  const already = agentsCfg.some(
-                    (a) => a.name.toLowerCase() === p.name.toLowerCase(),
-                  );
+                {AGENT_PRESETS.filter((p) => !agentsCfg.some((a) => a.name.toLowerCase() === p.name.toLowerCase())).map((p) => {
+                  const already = false;
                   const detected = !!detectedAgents[p.id];
                   return (
                     <button
@@ -1937,7 +1919,7 @@ export default function Onboarding({
             </>
           )}
 
-          {step === 3 && (
+          {step === 4 && (
             <>
               <div>
                 <h2
@@ -1993,11 +1975,27 @@ export default function Onboarding({
                   />
                 ))}
               </div>
+            </>
+          )}
+
+          {step === 5 && (
+            <>
+              <div>
+                <h2 style={{ margin: 0, fontSize: 18, fontWeight: 600, letterSpacing: "-0.015em" }}>
+                  {L("Servidores MCP", "MCP servers")}
+                </h2>
+                <p style={{ margin: "4px 0 0", fontSize: 13, color: "var(--muted)" }}>
+                  {L(
+                    "Importa los servidores MCP que ya usas en tus agentes sin duplicarlos.",
+                    "Import MCP servers you already use across your agents without duplicates.",
+                  )}
+                </p>
+              </div>
               <ImportMcpsStep selectedMcps={selectedMcps} setSelectedMcps={setSelectedMcps} />
             </>
           )}
 
-          {step === 4 && (
+          {step === 6 && (
             <>
               <div>
                 <h2
@@ -2268,7 +2266,7 @@ export default function Onboarding({
             </>
           )}
 
-          {step === 5 && (
+          {step === 7 && (
             <div
               style={{
                 display: "flex",
@@ -2497,7 +2495,7 @@ export default function Onboarding({
                 <button
                   type="button"
                   className="hv"
-                  onClick={() => setStep(4)}
+                  onClick={() => setStep(6)}
                   style={{
                     padding: "9px 16px",
                     borderRadius: 8,
@@ -2542,8 +2540,8 @@ export default function Onboarding({
             </div>
           )}
 
-          {/* Barra inferior (Pasos 1–5) */}
-          {step < 5 && (
+          {/* Barra inferior (Pasos 0–6) */}
+          {step < 7 && (
             <div
               style={{
                 marginTop: "auto",
@@ -2573,8 +2571,8 @@ export default function Onboarding({
               <button
                 type="button"
                 className="hv"
-                disabled={step === 1 && chosen.length > 0 && logicalDrafts.some((d) => (d.name || "").trim()) && hasUnlinkedSelectedRepos(chosen, repoLinks)}
-                onClick={() => setStep((s) => Math.min(5, s + 1))}
+                disabled={step === 2 && chosen.length > 0 && logicalDrafts.some((d) => (d.name || "").trim()) && hasUnlinkedSelectedRepos(chosen, repoLinks)}
+                onClick={() => setStep((s) => Math.min(7, s + 1))}
                 style={{
                   padding: "8px 12px",
                   borderRadius: 8,
@@ -2587,7 +2585,6 @@ export default function Onboarding({
                 <button
                   type="button"
                   className="btnp"
-                  disabled={scanning}
                   onClick={continueFromWelcome}
                   style={{
                     padding: "8px 16px",
@@ -2597,12 +2594,27 @@ export default function Onboarding({
                     fontWeight: 500,
                   }}
                 >
-                  {scanning
-                    ? L("Escaneando…", "Scanning…")
-                    : L("Continuar", "Continue")}
+                  {L("Continuar", "Continue")}
                 </button>
               )}
               {step === 1 && (
+                <button
+                  type="button"
+                  className="btnp"
+                  disabled={scanning}
+                  onClick={continueFromLogicalProjects}
+                  style={{
+                    padding: "8px 16px",
+                    borderRadius: 8,
+                    background: "var(--acc)",
+                    color: "var(--accfg)",
+                    fontWeight: 500,
+                  }}
+                >
+                  {scanning ? L("Escaneando…", "Scanning…") : L("Continuar", "Continue")}
+                </button>
+              )}
+              {step === 2 && (
                 <button
                   type="button"
                   className="btnp"
@@ -2624,24 +2636,6 @@ export default function Onboarding({
                     : L("Continuar", "Continue")}
                 </button>
               )}
-              {step === 2 && (
-                <button
-                  type="button"
-                  className="btnp"
-                  onClick={() => setStep(3)}
-                  style={{
-                    padding: "8px 16px",
-                    borderRadius: 8,
-                    background: "var(--acc)",
-                    color: "var(--accfg)",
-                    fontWeight: 500,
-                  }}
-                >
-                  {agentsCfg.length
-                    ? L("Continuar", "Continue")
-                    : L("Continuar sin agentes", "Continue without agents")}
-                </button>
-              )}
               {step === 3 && (
                 <button
                   type="button"
@@ -2655,7 +2649,9 @@ export default function Onboarding({
                     fontWeight: 500,
                   }}
                 >
-                  {L("Continuar", "Continue")}
+                  {agentsCfg.length
+                    ? L("Continuar", "Continue")
+                    : L("Continuar sin agentes", "Continue without agents")}
                 </button>
               )}
               {step === 4 && (
@@ -2663,6 +2659,38 @@ export default function Onboarding({
                   type="button"
                   className="btnp"
                   onClick={() => setStep(5)}
+                  style={{
+                    padding: "8px 16px",
+                    borderRadius: 8,
+                    background: "var(--acc)",
+                    color: "var(--accfg)",
+                    fontWeight: 500,
+                  }}
+                >
+                  {L("Continuar", "Continue")}
+                </button>
+              )}
+              {step === 5 && (
+                <button
+                  type="button"
+                  className="btnp"
+                  onClick={() => setStep(6)}
+                  style={{
+                    padding: "8px 16px",
+                    borderRadius: 8,
+                    background: "var(--acc)",
+                    color: "var(--accfg)",
+                    fontWeight: 500,
+                  }}
+                >
+                  {L("Continuar", "Continue")}
+                </button>
+              )}
+              {step === 6 && (
+                <button
+                  type="button"
+                  className="btnp"
+                  onClick={() => setStep(7)}
                   style={{
                     padding: "8px 16px",
                     borderRadius: 8,
