@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from app.core.config import APP_ROOT, ORCH_ROOT
+from app.modules.integrations import egress_store as es
 from app.modules.integrations import git_connections as gc
 
 SERVICE_DIR = Path("/Library/Application Support/Spec2Ship")
@@ -38,12 +39,15 @@ def wanted_file() -> Path:
 
 
 def wanted_interfaces() -> list[str]:
-    """Interfaces por las que salen ahora las conexiones: «red concreta» o un proxy alcanzado por una red."""
+    """Interfaces por las que salen ahora las conexiones (Git y API Managers): «red concreta» o proxy por una red."""
     out: set[str] = set()
     for c in gc.all_connections():
         r = gc.egress(c["id"])
         iface = r.get("interface") if r["mode"] == "interface" else (r.get("proxy") or {}).get("via_interface")
         if iface and IFACE_RE.match(iface):
+            out.add(iface)
+    for iface in es.apim_wanted_interfaces():
+        if IFACE_RE.match(iface):
             out.add(iface)
     return sorted(out)
 

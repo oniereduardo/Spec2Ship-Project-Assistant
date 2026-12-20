@@ -9,6 +9,7 @@ from pathlib import Path
 
 INTEGRATIONS = Path(__file__).resolve().parents[2] / "app" / "modules" / "integrations"
 GIT_HOSTING = ("service.py", "repo_service.py", "repo_router.py", "git_connections.py")
+APIM_MODULES = ("api_managers_service.py", "openapi_sync.py")
 NETWORK_GIT = {"fetch", "pull", "push", "ls-remote", "clone", "remote-update"}
 
 
@@ -23,7 +24,7 @@ def _name(func: ast.AST) -> str:
 
 
 def test_no_direct_urlopen_in_gitlab_github_modules() -> None:
-    for name in GIT_HOSTING:
+    for name in GIT_HOSTING + APIM_MODULES:
         tree = ast.parse((INTEGRATIONS / name).read_text(encoding="utf-8"))
         bad = [c.lineno for c in _calls(tree) if _name(c.func).endswith("urlopen") or _name(c.func).endswith("build_opener")]
         assert not bad, f"{name}: urlopen directo en las líneas {bad}; usa egress.open_url(conn_id, …)"

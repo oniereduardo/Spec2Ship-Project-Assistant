@@ -19,7 +19,7 @@ import urllib.request
 from typing import Any
 
 from app.modules.integrations import egress_gateway as gw
-from app.modules.integrations import git_connections as gc
+from app.modules.integrations import egress_store as es
 from app.modules.integrations import tls_trust
 
 # Motivo tras «Conexión «X», salida por <ruta>: …» (la ruta ya va en el prefijo; frases fijas, traducidas en errors_i18n)
@@ -52,7 +52,7 @@ class EgressRouteError(OSError):
 
     def __init__(self, conn_id: str, code: str, detail: str = "") -> None:
         self.conn_id, self.code, self.detail = conn_id, code, detail
-        conn = gc.get(conn_id) or {}
+        name = es.display_name(conn_id)
         reason = MESSAGES.get(code, MESSAGES["gateway"])
         if code in ("proxy-auth-method", "proxy-auth-required") and detail:  # detalle: los métodos que ofrece
             reason += f" (ofrece: {detail})"
@@ -60,7 +60,7 @@ class EgressRouteError(OSError):
             reason = connect_refused_reason(detail)
         elif code in ("dns-name", "dns-timeout", "dns-blocked") and detail:   # el nombre y el DNS de la red al que se preguntó
             reason += f" ({detail})"
-        self.message = f"Conexión «{conn.get('name') or conn_id}», salida por {route_label(conn_id)}: {reason}"
+        self.message = f"Conexión «{name}», salida por {route_label(conn_id)}: {reason}"
         super().__init__(self.message)
 
 
@@ -85,7 +85,7 @@ def connect_refused_reason(detail: str) -> str:
 
 
 def route_label(conn_id: str) -> str:
-    r = gc.egress(conn_id)
+    r = es.get_egress(conn_id)
     if r["mode"] == "interface":
         return f"la red {r['interface']}"
     if r["mode"] == "proxy":
@@ -96,7 +96,7 @@ def route_label(conn_id: str) -> str:
 
 
 def uses_gateway(conn_id: str | None) -> bool:
-    return bool(conn_id) and gc.egress(conn_id)["mode"] != "system"
+    return bool(conn_id) and es.get_egress(conn_id)["mode"] != "system"
 
 
 class _ToGateway(urllib.request.BaseHandler):

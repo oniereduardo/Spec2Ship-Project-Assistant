@@ -14,6 +14,8 @@ EXACT = {
     "Confiar en un certificado solo se puede desde un navegador emparejado con el panel":
         "Trusting a certificate is only possible from a browser paired with the panel",
     "La conexión no usa HTTPS": "The connection does not use HTTPS",
+    "Esta integración no tiene dirección de servidor para probar la ruta":
+        "This integration has no server URL to test the route",
     "El servidor presenta ahora otro certificado: vuelve a probar la ruta y revísalo":
         "The server now presents a different certificate: test the route again and review it",
     "El archivo no contiene ningún certificado (PEM o DER)": "The file does not contain any certificate (PEM or DER)",

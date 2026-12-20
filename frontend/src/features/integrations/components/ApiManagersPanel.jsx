@@ -5,6 +5,8 @@ import { useT } from '@/core/i18n'
 import { useConfirm } from '@/shared/components/Confirm'
 import { Btn, Field, Modal, Seg, inputStyle } from '@/shared/components/Form'
 import Icon from '@/shared/components/Icons'
+import EgressFields from './EgressFields'
+import { apiFieldErrors, routeForm, routePayload, routeSummary, validateRoute } from '../utils/egress'
 
 const PLATFORMS = [
   ['swagger_url', 'Swagger / OpenAPI', 'Swagger / OpenAPI'],
@@ -48,8 +50,9 @@ const lines = (s) => String(s ?? '').split('\n').map((x) => x.trim()).filter(Boo
 function ApiManagerModal({ manager, projects, agents, onClose, onSaved }) {
   const { L } = useT()
   const toast = useToast()
-  const editing = !!manager?.id
-  const m = manager ?? {}
+  const [current, setCurrent] = useState(manager ?? {})
+  const editing = !!current?.id
+  const m = current
   const sec0 = m.security ?? {}
   const w0 = m.wso2 ?? {}
   const [f, setF] = useState({
@@ -86,6 +89,11 @@ function ApiManagerModal({ manager, projects, agents, onClose, onSaved }) {
   const [secValues, setSecValues] = useState({})
   const [clearSec, setClearSec] = useState([])
   const [busy, setBusy] = useState(false)
+  const [route, setRoute] = useState(() => routeForm(m.egress))
+  const [proxyPassword, setProxyPassword] = useState('')
+  const [routeErr, setRouteErr] = useState({})
+  const [routeTest, setRouteTest] = useState(null)
+  const [testingRoute, setTestingRoute] = useState(false)
 
   const set = (k) => (v) => setF((o) => ({
     ...o,
@@ -93,12 +101,19 @@ function ApiManagerModal({ manager, projects, agents, onClose, onSaved }) {
   }))
   const stored = m.secrets ?? {}
   const secFields = secretsForSecurity(f.sec_type, f.platform)
+  const hasNetwork = f.platform !== 'file' || Boolean(f.base_url.trim())
 
-  const save = async (e) => {
-    e?.preventDefault()
+  const persist = async () => {
     if (!f.project_id) {
       toast(L('Elige un proyecto', 'Choose a project'), '', true)
-      return
+      return null
+    }
+    if (hasNetwork) {
+      const rErr = validateRoute(route, { password: proxyPassword, hasPassword: !!m.egress?.proxy?.has_password }, L)
+      setRouteErr(rErr)
+      if (Object.keys(rErr).length) return null
+    } else {
+      setRouteErr({})
     }
     const body = {
       name: f.name.trim() || undefined,
@@ -141,11 +156,22 @@ function ApiManagerModal({ manager, projects, agents, onClose, onSaved }) {
       },
       secrets: Object.fromEntries(Object.entries(secValues).filter(([k, v]) => v && secFields.includes(k))),
       clear_secrets: clearSec,
+      ...(hasNetwork ? { egress: routePayload(route), ...(proxyPassword ? { proxy_password: proxyPassword } : {}) } : {}),
     }
+    const saved = editing
+      ? await api.put(`/api/api-managers/${encodeURIComponent(m.id)}`, body)
+      : await api.post('/api/api-managers', body)
+    setCurrent(saved)
+    setProxyPassword('')
+    return saved
+  }
+
+  const save = async (e) => {
+    e?.preventDefault()
     setBusy(true)
     try {
-      if (editing) await api.put(`/api/api-managers/${encodeURIComponent(m.id)}`, body)
-      else await api.post('/api/api-managers', body)
+      const saved = await persist()
+      if (!saved) return
       toast(
         editing ? L('Integración guardada', 'Integration saved') : L('API Manager conectado', 'API Manager connected'),
         L('Credenciales guardadas en el llavero del sistema', 'Credentials stored in the system keychain'),
@@ -153,9 +179,28 @@ function ApiManagerModal({ manager, projects, agents, onClose, onSaved }) {
       onSaved?.()
       onClose()
     } catch (err) {
+      const fields = apiFieldErrors(err.detail)
+      if (Object.keys(fields).length) setRouteErr(fields)
       toast(L('No se pudo guardar', 'Could not save'), err.message, true)
     } finally {
       setBusy(false)
+    }
+  }
+
+  const testRoute = async () => {
+    setRouteTest(null)
+    setTestingRoute(true)
+    try {
+      const saved = await persist()
+      if (!saved) return
+      onSaved?.()
+      setRouteTest(await api.post(`/api/api-managers/${encodeURIComponent(saved.id)}/egress/test`, {}))
+    } catch (err) {
+      const fields = apiFieldErrors(err.detail)
+      if (Object.keys(fields).length) setRouteErr(fields)
+      else setRouteTest({ ok: false, error: err.message })
+    } finally {
+      setTestingRoute(false)
     }
   }
 
@@ -315,13 +360,36 @@ function ApiManagerModal({ manager, projects, agents, onClose, onSaved }) {
             </div>
           )}
 
-          {f.platform !== 'file' && (
-            <label style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 12 }}>
-              <input type="checkbox" checked={!f.verify_tls} onChange={(e) => setF((o) => ({ ...o, verify_tls: !e.target.checked }))} />
-              {L('Omitir verificación TLS (solo entornos dev con certificado autofirmado)', 'Skip TLS verification (self-signed dev certificates only)')}
-            </label>
-          )}
         </div>
+
+        {hasNetwork && (
+          <EgressFields
+            value={route}
+            onChange={(r) => {
+              setRoute(r)
+              setRouteTest(null)
+            }}
+            errors={routeErr}
+            password={proxyPassword}
+            onPassword={setProxyPassword}
+            hasPassword={!!m.egress?.proxy?.has_password}
+            onTest={testRoute}
+            testing={testingRoute || busy}
+            testResult={routeTest}
+            connId={m.id || ''}
+            apiBase={m.id ? `/api/api-managers/${encodeURIComponent(m.id)}` : ''}
+            hintText={L(
+              'Por dónde sale este integrador hacia el contrato, el IdP y las pruebas en vivo. Si falla, no se prueba otra salida.',
+              'How this integrator reaches the contract, IdP, and live endpoint probes. If it fails, no other route is tried.',
+            )}
+            trusted={m.tls_trusted ?? null}
+            onTrustChanged={(trusted) => {
+              setCurrent((prev) => ({ ...prev, tls_trusted: trusted }))
+              onSaved?.()
+              testRoute()
+            }}
+          />
+        )}
 
         <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', fontSize: 12 }}>
           <label style={{ display: 'flex', gap: 7, alignItems: 'center', cursor: 'pointer' }}>
@@ -358,6 +426,15 @@ function ApiManagerModal({ manager, projects, agents, onClose, onSaved }) {
             <Field label={L('Subtareas por capa («Título | Agente»)', 'Subtasks per layer (“Title | Agent”)')}>
               <textarea rows={3} className="mono" value={f.subtasks} onChange={set('subtasks')} placeholder={'Modelos y cliente API: {endpoints} | Antigravity\nPruebas de {tag} | OpenCode'} style={{ ...inputStyle, resize: 'vertical' }} />
             </Field>
+            {hasNetwork && (
+              <label style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 12, color: '#D29922' }}>
+                <input type="checkbox" checked={!f.verify_tls} onChange={(e) => setF((o) => ({ ...o, verify_tls: !e.target.checked }))} />
+                {L(
+                  'Omitir verificación TLS (solo entornos dev; preferible confiar en el certificado en Salida de red)',
+                  'Skip TLS verification (dev environments only; prefer trusting the certificate under Network route)',
+                )}
+              </label>
+            )}
           </div>
         </details>
       </form>
@@ -640,6 +717,11 @@ export default function ApiManagersPanel() {
                     <span className="mono" style={{ fontSize: 10.5, padding: '1px 6px', borderRadius: 4, background: sec.type && sec.type !== 'none' ? 'rgba(47,182,124,.12)' : 'var(--elev)', color: sec.type && sec.type !== 'none' ? '#2FB67C' : 'var(--muted)' }}>
                       {sec.idp_name || sec.type || 'none'}
                     </span>
+                    {m.egress?.mode && m.egress.mode !== 'system' && (
+                      <span className="mono" style={{ fontSize: 10.5, padding: '1px 6px', borderRadius: 4, background: 'rgba(76,141,255,.12)', color: '#4C8DFF' }}>
+                        {routeSummary(m.egress, L)}
+                      </span>
+                    )}
                   </div>
                   <div className="mono trunc" style={{ fontSize: 11, color: 'var(--muted)' }}>
                     {m.base_url || m.spec_url || m.wso2?.am_url || m.spec_file || '—'}

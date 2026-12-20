@@ -29,13 +29,14 @@ const warn = {
  *  - `trusted` (certificado de confianza guardado): «Dejar de confiar».
  *  - «Importar certificado raíz» desde un archivo .pem/.crt/.cer.
  *  `onChanged(trusted)` tras cada cambio (el padre vuelve a probar la ruta). */
-export default function TlsTrustBlock({ connId, tls = null, trusted = null, onChanged }) {
+export default function TlsTrustBlock({ connId, apiBase = "", tls = null, trusted = null, onChanged }) {
   const { L } = useT();
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [note, setNote] = useState("");
   const file = useRef(null);
-  if (!connId) return null;
+  const base = apiBase || (connId ? `/api/integrations/${connId}` : "");
+  if (!base) return null;
 
   const run = async (kind, call) => {
     setBusy(kind);
@@ -54,8 +55,15 @@ export default function TlsTrustBlock({ connId, tls = null, trusted = null, onCh
   };
 
   const trust = () =>
-    run("trust", () => api.post(`/api/integrations/${connId}/tls/trust`, { sha256: tls.proposed.sha256 }));
-  const untrust = () => run("untrust", () => api.del(`/api/integrations/${connId}/tls/trust`));
+    run("trust", () =>
+      apiBase
+        ? api.post(`${apiBase}/tls/trust`, { sha256: tls.proposed.sha256 })
+        : api.post(`/api/integrations/${connId}/tls/trust`, { sha256: tls.proposed.sha256 }),
+    );
+  const untrust = () =>
+    run("untrust", () =>
+      apiBase ? api.del(`${apiBase}/tls/trust`) : api.del(`/api/integrations/${connId}/tls/trust`),
+    );
   const onFile = async (e) => {
     const f = e.target.files?.[0];
     e.target.value = "";
@@ -65,7 +73,9 @@ export default function TlsTrustBlock({ connId, tls = null, trusted = null, onCh
       return;
     }
     const body = importPayload(await f.arrayBuffer());
-    const r = await run("import", () => api.post(`/api/integrations/${connId}/tls/import`, body));
+    const r = await run("import", () =>
+      apiBase ? api.post(`${apiBase}/tls/import`, body) : api.post(`/api/integrations/${connId}/tls/import`, body),
+    );
     if (r && !r.tls?.ok)
       setNote(
         r.tls?.status === "untrusted"

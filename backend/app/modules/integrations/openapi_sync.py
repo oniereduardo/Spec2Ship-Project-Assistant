@@ -28,9 +28,11 @@ from typing import Any, TypeGuard
 
 from app.core.config import PROJECTS_DIR
 from app.core import secrets
+from app.modules.integrations import egress
 from app.modules.memory_graph import sync as graph_sync
 SECRET_FIELDS = ("token", "api_key", "username", "password", "client_id", "client_secret")
 DCR_FIELDS = ("dcr_client_id", "dcr_client_secret")
+EGRESS_SECRET_FIELDS = ("proxy_password",)
 METHODS = ("get", "post", "put", "patch", "delete")
 TIMEOUT = 30
 WSO2_BUDGET = 150  # s en total para todas las estrategias de WSO2
@@ -61,7 +63,7 @@ def secret(cid: str, field: str) -> str:
 
 def set_secrets(cid: str, values: dict, clear: list[str] | None = None) -> None:
     for f in clear or []:
-        if f in SECRET_FIELDS + DCR_FIELDS:
+        if f in SECRET_FIELDS + DCR_FIELDS + EGRESS_SECRET_FIELDS:
             secrets.put(secret_key(cid, f), "")
     for f, v in (values or {}).items():
         if f in SECRET_FIELDS and v:
@@ -73,7 +75,7 @@ def secret_status(cid: str) -> dict:
 
 
 def forget(cid: str) -> None:
-    set_secrets(cid, {}, list(SECRET_FIELDS + DCR_FIELDS))
+    set_secrets(cid, {}, list(SECRET_FIELDS + DCR_FIELDS + EGRESS_SECRET_FIELDS))
 
 
 # ───────────────────────── HTTP ─────────────────────────
@@ -98,12 +100,15 @@ def build_request(url: str, *, method: str = "GET", headers: dict | None = None,
     return req
 
 
-def _request(url: str, *, method="GET", headers=None, data: bytes | None = None, verify=True) -> tuple[int, bytes]:
+def _request(url: str, *, method="GET", headers=None, data: bytes | None = None, verify=True,
+             route_id: str | None = None) -> tuple[int, bytes]:
     req = build_request(url, method=method, headers=headers, data=data)
     ctx = None if verify else ssl._create_unverified_context()  # noqa: SLF001 — WSO2 de desarrollo con certificado propio
     try:
-        with urllib.request.urlopen(req, timeout=TIMEOUT, context=ctx) as r:
+        with egress.open_url(route_id, req, timeout=TIMEOUT, context=ctx) as r:
             return getattr(r, "status", 200), r.read()
+    except egress.EgressRouteError as e:
+        raise OpenApiError(e.message) from e
     except urllib.error.HTTPError as e:
         return e.code, e.read() if hasattr(e, "read") else b""
     except (urllib.error.URLError, TimeoutError, OSError) as e:
@@ -134,18 +139,20 @@ def _load_text(text: str):
 
 # ───────────────────────── descarga del contrato ─────────────────────────
 
-def _token(url: str, form: dict, auth_header: str | None, verify: bool, log: list[str] | None = None) -> str | None:
+def _token(url: str, form: dict, auth_header: str | None, verify: bool, log: list[str] | None = None,
+           *, route_id: str | None = None) -> str | None:
     h = {"Content-Type": "application/x-www-form-urlencoded"}
     if auth_header:
         h["Authorization"] = auth_header
-    status, body = _request(url, method="POST", headers=h, data=urllib.parse.urlencode(form).encode(), verify=verify)
+    status, body = _request(url, method="POST", headers=h, data=urllib.parse.urlencode(form).encode(), verify=verify,
+                            route_id=route_id)
     data = _json(body) or {}
     if log is not None:
         log.append(f"  POST {urllib.parse.urlparse(url).netloc}{urllib.parse.urlparse(url).path} → {status}")
     return data.get("access_token") if status == 200 else None
 
 
-def _client_credentials(cfg: dict, cid: str, verify: bool) -> str:
+def _client_credentials(cfg: dict, cid: str, verify: bool, *, route_id: str | None = None) -> str:
     auth = cfg.get("auth") or {}
     if not auth.get("token_url"):
         raise OpenApiError("Falta la dirección del token (token_url) para client credentials")
@@ -153,14 +160,14 @@ def _client_credentials(cfg: dict, cid: str, verify: bool) -> str:
     if not (cli and sec):
         raise OpenApiError("Faltan el client_id o el client_secret (Conectores › configurar)")
     form = {"grant_type": "client_credentials", **({"scope": auth["scope"]} if auth.get("scope") else {})}
-    tok = _token(auth["token_url"], form, _basic(cli, sec), verify) or \
-        _token(auth["token_url"], {**form, "client_id": cli, "client_secret": sec}, None, verify)
+    tok = _token(auth["token_url"], form, _basic(cli, sec), verify, route_id=route_id) or \
+        _token(auth["token_url"], {**form, "client_id": cli, "client_secret": sec}, None, verify, route_id=route_id)
     if not tok:
         raise OpenApiError("El servidor de identidad rechazó el client_id/client_secret")
     return tok
 
 
-def _fetch_url(cfg: dict, cid: str, log: list[str]) -> dict:
+def _fetch_url(cfg: dict, cid: str, log: list[str], *, route_id: str | None = None) -> dict:
     src, auth = cfg.get("source") or {}, cfg.get("auth") or {}
     url, verify, mode = src.get("url") or "", src.get("verify_tls", True), auth.get("mode") or "none"
     if not re.match(r"^https?://", url):
@@ -171,8 +178,8 @@ def _fetch_url(cfg: dict, cid: str, log: list[str]) -> dict:
     elif mode == "basic":
         headers["Authorization"] = _basic(secret(cid, "username"), secret(cid, "password"))
     elif mode == "client_credentials":
-        headers["Authorization"] = f"Bearer {_client_credentials(cfg, cid, verify)}"
-    status, body = _request(url, headers=headers, verify=verify)
+        headers["Authorization"] = f"Bearer {_client_credentials(cfg, cid, verify, route_id=route_id)}"
+    status, body = _request(url, headers=headers, verify=verify, route_id=route_id)
     log.append(f"GET {url} → {status}")
     if status in (401, 403):
         raise OpenApiError(f"El servidor respondió {status}: revisa la autenticación del conector")
@@ -197,7 +204,8 @@ def _fetch_file(cfg: dict, root: Path) -> dict:
     return data
 
 
-def _wso2_tokens(cfg: dict, cid: str, verify: bool, allow_dcr: bool, log: list[str]):
+def _wso2_tokens(cfg: dict, cid: str, verify: bool, allow_dcr: bool, log: list[str],
+                 *, route_id: str | None = None):
     """Tokens de WSO2, en el orden en que solían funcionar: cliente DCR y cliente configurado contra el API Manager,
     cliente configurado contra el Identity Server; con el scope principal y el de reserva; grant password (cliente
     en cabecera o en el cuerpo) y client_credentials. Generador: se detiene en cuanto un token sirve."""
@@ -208,7 +216,7 @@ def _wso2_tokens(cfg: dict, cid: str, verify: bool, allow_dcr: bool, log: list[s
     clients = []
     dcr = (secret(cid, "dcr_client_id"), secret(cid, "dcr_client_secret"))
     if not all(dcr) and allow_dcr and user and pwd:
-        dcr = _wso2_dcr(am, user, pwd, verify, log)
+        dcr = _wso2_dcr(am, user, pwd, verify, log, route_id=route_id)
         if all(dcr):
             secrets.put(secret_key(cid, "dcr_client_id"), dcr[0])
             secrets.put(secret_key(cid, "dcr_client_secret"), dcr[1])
@@ -233,7 +241,7 @@ def _wso2_tokens(cfg: dict, cid: str, verify: bool, allow_dcr: bool, log: list[s
                 if time.monotonic() - t0 > WSO2_BUDGET:
                     return
                 try:
-                    tok = _token(host + path, form, hdr, verify, log)
+                    tok = _token(host + path, form, hdr, verify, log, route_id=route_id)
                 except OpenApiError as e:
                     log.append(f"token {label} · {grant}: {e}")
                     break
@@ -243,13 +251,15 @@ def _wso2_tokens(cfg: dict, cid: str, verify: bool, allow_dcr: bool, log: list[s
                     yield tok
 
 
-def _wso2_dcr(am: str, user: str, pwd: str, verify: bool, log: list[str]) -> tuple[str, str]:
+def _wso2_dcr(am: str, user: str, pwd: str, verify: bool, log: list[str],
+              *, route_id: str | None = None) -> tuple[str, str]:
     body = json.dumps({"callbackUrl": "www.google.lk", "clientName": "spec2ship_openapi_sync", "owner": user,
                        "grantType": "password refresh_token client_credentials", "saasApp": True}).encode()
     for ver in ("v0.17", "v0.16"):
         try:
             status, raw = _request(f"{am}/client-registration/{ver}/register", method="POST", data=body, verify=verify,
-                                   headers={"Content-Type": "application/json", "Authorization": _basic(user, pwd)})
+                                   headers={"Content-Type": "application/json", "Authorization": _basic(user, pwd)},
+                                   route_id=route_id)
         except OpenApiError as e:
             log.append(f"DCR {ver}: {e}")
             continue
@@ -260,7 +270,7 @@ def _wso2_dcr(am: str, user: str, pwd: str, verify: bool, log: list[str]) -> tup
     return "", ""
 
 
-def _fetch_wso2(cfg: dict, cid: str, allow_dcr: bool, log: list[str]) -> dict:
+def _fetch_wso2(cfg: dict, cid: str, allow_dcr: bool, log: list[str], *, route_id: str | None = None) -> dict:
     w, src = cfg.get("wso2") or {}, cfg.get("source") or {}
     am, api_id = (w.get("am_url") or "").rstrip("/"), w.get("api_id") or ""
     env = urllib.parse.quote(w.get("environment") or "Default")
@@ -280,7 +290,7 @@ def _fetch_wso2(cfg: dict, cid: str, allow_dcr: bool, log: list[str]) -> dict:
         if time.monotonic() - t0 > WSO2_BUDGET:
             raise OpenApiError(_wso2_failure(log, timeout=True))
         try:
-            status, body = _request(url, headers=headers, verify=verify)
+            status, body = _request(url, headers=headers, verify=verify, route_id=route_id)
         except OpenApiError as e:
             log.append(f"{what}: {e}")
             return None
@@ -297,7 +307,7 @@ def _fetch_wso2(cfg: dict, cid: str, allow_dcr: bool, log: list[str]) -> dict:
             if spec := attempt(u, {"Authorization": basic}, f"{urllib.parse.urlparse(u).path} · basic"):
                 return spec
     tokens = []
-    for tok in _wso2_tokens(cfg, cid, verify, allow_dcr, log):
+    for tok in _wso2_tokens(cfg, cid, verify, allow_dcr, log, route_id=route_id):
         tokens.append(tok)
         if api_id:
             dev = swagger_urls(api_id)[0]
@@ -318,7 +328,7 @@ def _fetch_wso2(cfg: dict, cid: str, allow_dcr: bool, log: list[str]) -> dict:
     for prefix in ("devportal/v3", "publisher/v4", "publisher/v3"):
         for label, h in auths:
             try:
-                status, body = _request(f"{am}/api/am/{prefix}/apis?limit=50", headers=h, verify=verify)
+                status, body = _request(f"{am}/api/am/{prefix}/apis?limit=50", headers=h, verify=verify, route_id=route_id)
             except OpenApiError:
                 continue
             items = (_json(body) or {}).get("list") or [] if status == 200 else []
@@ -344,15 +354,16 @@ def _wso2_failure(log: list[str], timeout: bool = False) -> str:
             "y si el servidor solo responde con o sin VPN)")
 
 
-def fetch_spec(cfg: dict, cid: str, root: Path, *, allow_dcr: bool = False) -> tuple[dict, list[str]]:
+def fetch_spec(cfg: dict, cid: str, root: Path, *, allow_dcr: bool = False,
+               route_id: str | None = None) -> tuple[dict, list[str]]:
     """(contrato, registro de intentos sin secretos)."""
     log: list[str] = []
     kind = (cfg.get("source") or {}).get("kind") or "url"
     if kind == "file":
         return _fetch_file(cfg, root), log
     if kind == "wso2":
-        return _fetch_wso2(cfg, cid, allow_dcr, log), log
-    return _fetch_url(cfg, cid, log), log
+        return _fetch_wso2(cfg, cid, allow_dcr, log, route_id=route_id), log
+    return _fetch_url(cfg, cid, log, route_id=route_id), log
 
 
 # ───────────────────────── endpoints del contrato ─────────────────────────

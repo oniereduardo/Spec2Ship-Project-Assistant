@@ -13,6 +13,8 @@ configurable por proyecto con soporte multi-plataforma y multi-seguridad/IdP:
 """
 from __future__ import annotations
 
+import base64
+import binascii
 import json
 import re
 import ssl
@@ -20,21 +22,30 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal, Optional
 
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 from pydantic import BaseModel, Field
 
 from app.core import config as core_config
+from app.core import secrets
 from app.core.context import current_workspace_id
 from app.core.events import publish, publish_agent_activity
 from app.modules.artifacts import router as artifacts
+from app.modules.integrations import egress
+from app.modules.integrations import egress_gateway as gw
+from app.modules.integrations import egress_routes
+from app.modules.integrations import egress_store as es
 from app.modules.integrations import mcps_service
+from app.modules.integrations import net_interfaces as ni
 from app.modules.integrations import openapi_sync as oas
+from app.modules.integrations import tls_trust
 from app.modules.memory_graph import canonical_resolver
 from app.modules.memory_graph.extractors.spec_extractors import extract_openapi_artifacts
 from app.modules.tasks.service import add_log, attach_generated_plan, endpoints_classification, insert_task, next_code
+from app.shared.errors_i18n import localize
 from .repository import now, row, session
 
 PlatformKind = Literal["swagger_url", "wso2", "api_gateway", "file"]
@@ -123,6 +134,16 @@ class ApiManagerIn(BaseModel):
     plan: Optional[PlanConfig] = None
     secrets: dict[str, str] = Field(default_factory=dict)
     clear_secrets: list[str] = Field(default_factory=list)
+    egress: Optional[dict] = None  # S2S-083: ruta de salida de red / proxy
+    proxy_password: Optional[str] = Field(None, max_length=500)  # vacía = conservar la guardada
+
+
+class TlsTrustIn(BaseModel):
+    sha256: str = Field(min_length=32, max_length=200)
+
+
+class TlsImportIn(BaseModel):
+    data: str = Field(min_length=1, max_length=400_000)
 
 
 class SyncManagerIn(BaseModel):
@@ -248,7 +269,11 @@ def _find(mid: str) -> tuple[dict[str, Any], dict[str, Any]]:
 
 def _public(mgr: dict[str, Any]) -> dict[str, Any]:
     out = dict(mgr)
+    rid = es.apim_route_id(mgr["id"])
     out["secrets"] = oas.secret_status(mgr["id"])
+    out["egress"] = es.egress_public(rid, mgr.get("egress"))
+    out["egress_label"] = egress.route_label(rid)
+    out["tls_trusted"] = tls_trust.trusted_public(rid)
     pid = mgr.get("project_id") or ""
     st = oas.load_state(pid, mgr["id"]) if pid else {}
     out["last_run"] = {
@@ -258,6 +283,27 @@ def _public(mgr: dict[str, Any]) -> dict[str, Any]:
     } or None
     out["planned_count"] = len(st.get("planned") or {})
     return out
+
+
+def _check_egress(mid: str | None, current_route: dict[str, Any] | None, route: dict, password: str | None) -> dict[str, Any]:
+    known = es.known_interfaces_for(current_route)
+    has_saved = bool(es.proxy_password(es.apim_route_id(mid))) if mid else False
+    try:
+        return es.validate_egress(route, password, known, has_saved_password=has_saved)
+    except es.EgressInvalid as e:
+        raise HTTPException(
+            422,
+            [{"loc": ["body", "egress", *e.field.split(".")], "field": e.field, "msg": str(e), "type": "value_error"}],
+        ) from None
+
+
+def _save_egress_secret(mid: str, clean_route: dict[str, Any], password: str | None) -> None:
+    key = es.apim_proxy_password_key(mid)
+    if clean_route["mode"] != "proxy" or clean_route["proxy"]["auth"] == "none":
+        secrets.put(key, "")
+    elif password is not None:
+        secrets.put(key, password)
+    egress_routes.sync_wanted()
 
 
 def _validate(mgr: dict[str, Any]) -> None:
@@ -336,6 +382,11 @@ def create_manager(body: ApiManagerIn) -> dict[str, Any]:
     while mid in taken:
         mid, n = f"apim-{proj['id']}-{n}", n + 1
 
+    clean_egress: dict[str, Any] | None = None
+    password = body.proxy_password or None
+    if body.egress is not None or password:
+        clean_egress = _check_egress(None, None, body.egress or {"mode": "system"}, password)
+
     mgr: dict[str, Any] = {
         "id": mid,
         "name": body.name or f"API Manager · {proj['name']}",
@@ -354,12 +405,15 @@ def create_manager(body: ApiManagerIn) -> dict[str, Any]:
         "wso2": Wso2Config().model_dump(),
         "scan": ScanConfig().model_dump(),
         "plan": PlanConfig().model_dump(),
+        "egress": clean_egress or {"mode": "system"},
     }
     _apply_fields(mgr, body)
     _validate(mgr)
     reg.setdefault("managers", []).append(mgr)
     _save_registry(reg)
     oas.set_secrets(mid, body.secrets, body.clear_secrets)
+    if clean_egress is not None:
+        _save_egress_secret(mid, clean_egress, password)
     publish("integration.updated", {"id": mid, "kind": "api_manager"})
     return _public(mgr)
 
@@ -372,11 +426,19 @@ def update_manager(mid: str, body: ApiManagerIn) -> dict[str, Any]:
         mgr["project_id"] = body.project_id
     candidate = {**mgr}
     _apply_fields(candidate, body)
+    clean_egress: dict[str, Any] | None = None
+    password = body.proxy_password or None
+    if body.egress is not None or password:
+        raw_route = body.egress if body.egress is not None else (mgr.get("egress") or {"mode": "system"})
+        clean_egress = _check_egress(mid, mgr.get("egress"), raw_route, password)
+        candidate["egress"] = clean_egress
     _validate(candidate)
     mgr.clear()
     mgr.update(candidate)
     _save_registry(reg)
     oas.set_secrets(mid, body.secrets, body.clear_secrets)
+    if clean_egress is not None:
+        _save_egress_secret(mid, clean_egress, password)
     publish("integration.updated", {"id": mid, "kind": "api_manager"})
     return _public(mgr)
 
@@ -386,6 +448,8 @@ def delete_manager(mid: str) -> dict[str, Any]:
     reg["managers"] = [m for m in reg.get("managers", []) if m.get("id") != mid]
     _save_registry(reg)
     oas.forget(mid)
+    tls_trust.forget(es.apim_route_id(mid))
+    egress_routes.sync_wanted()
     publish("integration.updated", {"id": mid, "kind": "api_manager", "deleted": True})
     return {"deleted": mid}
 
@@ -469,6 +533,7 @@ def _oauth2_password_token(mgr: dict[str, Any], log: list[str]) -> str:
     if not token_url:
         raise oas.OpenApiError("Falta la URL de token (token_url) para OAuth2 Password")
     cid = mgr["id"]
+    rid = es.apim_route_id(cid)
     user, pwd = oas.secret(cid, "username"), oas.secret(cid, "password")
     cli, csec = oas.secret(cid, "client_id"), oas.secret(cid, "client_secret")
     if not (user and pwd):
@@ -479,13 +544,13 @@ def _oauth2_password_token(mgr: dict[str, Any], log: list[str]) -> str:
         form["scope"] = str(sec["scope"])
     tok = None
     if cli and csec:
-        tok = oas._token(token_url, form, oas._basic(cli, csec), verify, log) or oas._token(
-            token_url, {**form, "client_id": cli, "client_secret": csec}, None, verify, log
+        tok = oas._token(token_url, form, oas._basic(cli, csec), verify, log, route_id=rid) or oas._token(
+            token_url, {**form, "client_id": cli, "client_secret": csec}, None, verify, log, route_id=rid
         )
     elif cli:
-        tok = oas._token(token_url, {**form, "client_id": cli}, None, verify, log)
+        tok = oas._token(token_url, {**form, "client_id": cli}, None, verify, log, route_id=rid)
     else:
-        tok = oas._token(token_url, form, None, verify, log)
+        tok = oas._token(token_url, form, None, verify, log, route_id=rid)
     if not tok:
         raise oas.OpenApiError("El proveedor de identidad rechazó las credenciales OAuth2 Password")
     return tok
@@ -531,7 +596,7 @@ def _build_auth_headers_and_query(
         headers["Authorization"] = oas._basic(user, pwd)
         return headers, query
     if stype == "oauth2_client_credentials":
-        tok = oas._client_credentials(_as_legacy_cfg(mgr), cid, verify)
+        tok = oas._client_credentials(_as_legacy_cfg(mgr), cid, verify, route_id=es.apim_route_id(cid))
         headers["Authorization"] = f"Bearer {tok}"
         return headers, query
     if stype == "oauth2_password":
@@ -540,7 +605,7 @@ def _build_auth_headers_and_query(
         return headers, query
     if stype == "wso2_is":
         legacy_cfg = _as_legacy_cfg(mgr)
-        for tok in oas._wso2_tokens(legacy_cfg, cid, verify, allow_dcr, attempts):
+        for tok in oas._wso2_tokens(legacy_cfg, cid, verify, allow_dcr, attempts, route_id=es.apim_route_id(cid)):
             headers["Authorization"] = f"Bearer {tok}"
             return headers, query
         user, pwd = oas.secret(cid, "username"), oas.secret(cid, "password")
@@ -554,10 +619,11 @@ def _build_auth_headers_and_query(
 def _fetch_spec(mgr: dict[str, Any], root: Path, *, allow_dcr: bool = False) -> tuple[dict[str, Any], list[str]]:
     log: list[str] = []
     plat = mgr.get("platform") or "swagger_url"
+    rid = es.apim_route_id(mgr["id"])
     if plat == "file":
         return oas._fetch_file(_as_legacy_cfg(mgr), root), log
     if plat == "wso2":
-        return oas._fetch_wso2(_as_legacy_cfg(mgr), mgr["id"], allow_dcr, log), log
+        return oas._fetch_wso2(_as_legacy_cfg(mgr), mgr["id"], allow_dcr, log, route_id=rid), log
 
     url = str(mgr.get("spec_url") or "").strip()
     verify = bool(mgr.get("verify_tls", True))
@@ -567,7 +633,7 @@ def _fetch_spec(mgr: dict[str, Any], root: Path, *, allow_dcr: bool = False) -> 
         existing_q = dict(urllib.parse.parse_qsl(parsed.query))
         existing_q.update(q_auth)
         url = urllib.parse.urlunparse(parsed._replace(query=urllib.parse.urlencode(existing_q)))
-    status, body = oas._request(url, headers=headers, verify=verify)
+    status, body = oas._request(url, headers=headers, verify=verify, route_id=rid)
     log.append(f"GET {urllib.parse.urlparse(url).netloc}{urllib.parse.urlparse(url).path} → {status}")
     if status in (401, 403):
         raise oas.OpenApiError(f"El servidor respondió {status}: revisa la seguridad / IdP de la integración")
@@ -947,6 +1013,7 @@ def probe_endpoint(mid: str, body: ProbeEndpointIn, *, human_confirmed: bool = F
 
     verify = bool(mgr.get("verify_tls", True))
     ctx = None if verify else ssl._create_unverified_context()  # noqa: SLF001
+    rid = es.apim_route_id(mid)
     req = oas.build_request(target_url, method=body.method, headers=req_headers, data=payload_bytes)
     t0 = time.monotonic()
     status_code = 0
@@ -954,13 +1021,15 @@ def probe_endpoint(mid: str, body: ProbeEndpointIn, *, human_confirmed: bool = F
     raw_resp = b""
     error_msg = ""
     try:
-        with urllib.request.urlopen(req, timeout=body.timeout, context=ctx) as resp:
+        with egress.open_url(rid, req, timeout=body.timeout, context=ctx) as resp:
             status_code = int(getattr(resp, "status", 200))
             resp_headers = {
                 k: ("••••" if _SENSITIVE_HEADER_RE.search(k) else v)
                 for k, v in resp.headers.items()
             }
             raw_resp = resp.read(24576)
+    except egress.EgressRouteError as exc:
+        error_msg = exc.message
     except urllib.error.HTTPError as exc:
         status_code = exc.code
         resp_headers = {
@@ -1012,3 +1081,175 @@ def probe_endpoint(mid: str, body: ProbeEndpointIn, *, human_confirmed: bool = F
         "error": error_msg or None,
         "attempts": log[-15:],
     }
+
+
+# ───────────────────────── S2S-083: prueba de ruta y confianza TLS ─────────────────────────
+
+
+def _only_paired_panel(request: Request) -> None:
+    from app.core import panel_session
+
+    if not panel_session.valid(request.cookies.get(panel_session.COOKIE)):
+        raise HTTPException(403, "Confiar en un certificado solo se puede desde un navegador emparejado con el panel")
+
+
+def _route_fix(route: dict[str, Any]) -> dict[str, Any] | None:
+    iface = route.get("interface") if route["mode"] == "interface" else (route.get("proxy") or {}).get("via_interface")
+    if not iface:
+        return None
+    st = egress_routes.status()
+    return {
+        "kind": "route",
+        "interface": iface,
+        "supported": st["supported"],
+        "installed": st["installed"],
+        "allowed": iface in st["allowed"],
+        "active": iface in st["active"],
+    }
+
+
+def _tls_report(rid: str, host: str, port: int, status: str, reason: str) -> dict[str, Any]:
+    out: dict[str, Any] = {"ok": status == "ok", "status": status, "reason": reason, "trusted": tls_trust.trusted_public(rid)}
+    if status == "untrusted":
+        try:
+            chain = tls_trust.peer_chain(rid, host, port)
+        except (ni.EgressError, OSError, ssl.SSLError):
+            chain = []
+        out["chain"] = [tls_trust.cert_info(d) for d in chain]
+        top = tls_trust.proposed(chain)
+        out["proposed"] = tls_trust.cert_info(top) if top else None
+    return out
+
+
+def _https_target(mid: str) -> tuple[dict[str, Any], str, str, int]:
+    _, mgr = _find(mid)
+    target_url = es.apim_primary_url(mgr)
+    if not target_url:
+        raise HTTPException(400, "Esta integración no tiene dirección de servidor para probar la ruta")
+    u = urllib.parse.urlsplit(target_url)
+    if u.scheme != "https" or not u.hostname:
+        raise HTTPException(400, "La conexión no usa HTTPS")
+    return mgr, es.apim_route_id(mid), u.hostname, u.port or 443
+
+
+def test_egress(mid: str, request: Request) -> dict[str, Any]:
+    """Prueba la ruta guardada de un API Manager: conexión TCP por esa ruta, saludo TLS (si HTTPS y verify_tls)
+    y prueba del contrato por la misma ruta."""
+    _, mgr = _find(mid)
+    target_url = es.apim_primary_url(mgr)
+    if not target_url:
+        raise HTTPException(400, "Esta integración no tiene dirección de servidor para probar la ruta")
+    u = urllib.parse.urlsplit(target_url)
+    host = u.hostname or ""
+    if not host:
+        raise HTTPException(400, "Esta integración no tiene dirección de servidor para probar la ruta")
+    port = u.port or (443 if u.scheme == "https" else 80)
+    rid = es.apim_route_id(mid)
+    route = es.get_egress(rid)
+    out: dict[str, Any] = {
+        "id": mid,
+        "mode": route["mode"],
+        "route": localize(egress.route_label(rid), request.headers),
+        "host": host,
+        "port": port,
+        "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+    }
+    t0 = time.monotonic()
+    try:
+        sock, info = gw.dial_info(rid, host, port)
+    except (ni.EgressError, OSError) as e:
+        code = e.code if isinstance(e, ni.EgressError) else "connect"
+        err = egress.EgressRouteError(rid, code, getattr(e, "detail", ""))
+        fix = _route_fix(route) if code == "interface-no-route" else None
+        if code == "dns-blocked" and route["mode"] == "interface":
+            fix = {"kind": "server-ip", "interface": route["interface"]}
+        return {
+            **out,
+            "ok": False,
+            "stage": "route",
+            "code": code,
+            "error": localize(err.message, request.headers),
+            **({"fix": fix} if fix else {}),
+        }
+
+    out.update(
+        latency_ms=round((time.monotonic() - t0) * 1000),
+        local_ip=info.get("local_ip", ""),
+        remote_ip=info.get("remote_ip", ""),
+        interface=info.get("interface", ""),
+        interface_label=info.get("label", ""),
+        dns=info.get("dns") or [],
+        **({"server_ip": info["server_ip"]} if info.get("server_ip") else {}),
+    )
+    if route["mode"] == "proxy":
+        out["proxy_auth"] = route["proxy"]["auth"]
+
+    verify_tls = bool(mgr.get("verify_tls", True))
+    if u.scheme != "https" or not verify_tls:
+        sock.close()
+    else:
+        status, reason = tls_trust.check(rid, host, port, sock=sock)
+        out["tls"] = _tls_report(rid, host, port, status, reason)
+        if status == "untrusted":
+            msg = f"Conexión «{mgr['name']}»: el servidor presenta un certificado que no es de confianza ({reason})"
+            return {**out, "ok": False, "stage": "tls", "code": "tls-untrusted", "error": localize(msg, request.headers)}
+
+    if mgr.get("platform") == "file":
+        return {**out, "ok": True, "stage": "route", "api": None}
+
+    res = test_manager(mid)
+    if res.get("ok"):
+        title = (res.get("api") or {}).get("title") or mgr["name"]
+        detail = f"{title} ({res.get('endpoints_count', 0)} endpoints)"
+        return {**out, "ok": True, "stage": "api", "api": {"ok": True, "detail": detail}}
+    detail = str(res.get("error") or "No se pudo conectar")
+    return {**out, "ok": False, "stage": "api", "api": {"ok": False, "detail": localize(detail, request.headers)}}
+
+
+def trust_tls(mid: str, body: TlsTrustIn, request: Request) -> dict[str, Any]:
+    _only_paired_panel(request)
+    mgr, rid, host, port = _https_target(mid)
+    try:
+        chain = tls_trust.peer_chain(rid, host, port)
+    except (ni.EgressError, OSError, ssl.SSLError) as e:
+        raise HTTPException(502, f"No se pudo leer el certificado de {mgr['name']}: {getattr(e, 'detail', '') or e}")
+    der = next((d for d in chain if tls_trust.same_fingerprint(tls_trust.fingerprint(d), body.sha256)), None)
+    if der is None:
+        raise HTTPException(409, "El servidor presenta ahora otro certificado: vuelve a probar la ruta y revísalo")
+    before = tls_trust.trusted(rid)
+    tls_trust.save(rid, der)
+    status, reason = tls_trust.check(rid, host, port)
+    if status != "ok":
+        if before:
+            tls_trust.save(rid, tls_trust.parse_certificates(before["pem"])[0])
+        else:
+            tls_trust.forget(rid)
+        raise HTTPException(400, f"Confiar en ese certificado no basta: {reason}")
+    return {"trusted": tls_trust.trusted_public(rid), "tls": {"ok": True, "status": "ok", "reason": ""}}
+
+
+def import_tls(mid: str, body: TlsImportIn, request: Request) -> dict[str, Any]:
+    _only_paired_panel(request)
+    _, rid, host, port = _https_target(mid)
+    raw = body.data.strip()
+    if "-----BEGIN" in raw:
+        data = raw.encode("ascii", errors="ignore")
+    else:
+        try:
+            data = base64.b64decode(raw, validate=True)
+        except (binascii.Error, ValueError):
+            raise HTTPException(400, "El archivo no contiene ningún certificado (PEM o DER)")
+    ders = tls_trust.parse_certificates(data)
+    if not ders:
+        raise HTTPException(400, "El archivo no contiene ningún certificado (PEM o DER)")
+    roots = [d for d in ders if tls_trust.cert_info(d)["self_signed"]]
+    tls_trust.save(rid, roots[0] if roots else ders[0])
+    status, reason = tls_trust.check(rid, host, port)
+    return {"trusted": tls_trust.trusted_public(rid), "tls": {"ok": status == "ok", "status": status, "reason": reason}}
+
+
+def untrust_tls(mid: str, request: Request) -> dict[str, Any]:
+    _only_paired_panel(request)
+    _find(mid)
+    tls_trust.forget(es.apim_route_id(mid))
+    return {"trusted": None}

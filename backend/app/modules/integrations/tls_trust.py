@@ -26,7 +26,7 @@ from typing import Any
 
 from app.core import settings
 from app.core.config import ORCH_ROOT
-from app.modules.integrations import git_connections as gc
+from app.modules.integrations import egress_store as es
 
 try:  # dependencia de requirements.txt; sin ella, los certificados raíz de Python (como antes)
     import truststore
@@ -143,7 +143,7 @@ def trusted_public(conn_id: str | None) -> dict[str, Any] | None:
 
 
 def save(conn_id: str, der: bytes) -> dict[str, Any]:
-    if gc.get(conn_id) is None:
+    if not es.exists(conn_id):
         raise KeyError(conn_id)
     info = cert_info(der)
     with _lock:

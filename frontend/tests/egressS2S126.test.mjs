@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
 
 import {
   apiFieldErrors, interfaceStatus, routeForm, routePayload, routeSummary, validHost, validateRoute, vpnBypass,
@@ -96,4 +97,15 @@ test('S2S-127: proxy NTLM con DOMINIO\\usuario: ida y vuelta y validación del u
     assert.equal(validateRoute({ ...f, user: bad }, { hasPassword: true }, L)['proxy.user'], 'Escribe el usuario como DOMINIO\\usuario o usuario@dominio')
   }
   assert.deepEqual(validateRoute({ ...f, user: 'ana@banco.local' }, { hasPassword: true }, L), {})
+})
+
+test('S2S-083: ApiManagersPanel integra EgressFields, apiBase y confianza TLS por certificado', async () => {
+  const apim = await readFile(
+    new URL('../src/features/integrations/components/ApiManagersPanel.jsx', import.meta.url),
+    'utf8',
+  )
+  assert.match(apim, /<EgressFields/)
+  assert.match(apim, /apiBase=\{m\.id \? `\/api\/api-managers\/\$\{encodeURIComponent\(m\.id\)\}` : ''\}/)
+  assert.match(apim, /\/egress\/test/)
+  assert.match(apim, /routeSummary\(m\.egress, L\)/)
 })

@@ -42,6 +42,8 @@ export default function EgressFields({
   testResult = null,
   initialInterfaces = null,
   connId = "",
+  apiBase = "",
+  hintText = null,
   trusted = null,
   onTrustChanged,
 }) {
@@ -138,10 +140,11 @@ export default function EgressFields({
         {L("Salida de red", "Network route")}
       </legend>
       <span style={{ fontSize: 11.5, color: "var(--muted)", lineHeight: 1.5 }}>
-        {L(
-          "Por dónde sale esta conexión hacia su servidor (API y git fetch). Cada conexión tiene la suya; si falla, no se prueba otra.",
-          "How this connection reaches its server (API and git fetch). Each connection has its own; if it fails, no other route is tried.",
-        )}
+        {hintText ??
+          L(
+            "Por dónde sale esta conexión hacia su servidor (API y git fetch). Cada conexión tiene la suya; si falla, no se prueba otra.",
+            "How this connection reaches its server (API and git fetch). Each connection has its own; if it fails, no other route is tried.",
+          )}
       </span>
       <Seg
         label={L("Salida de red", "Network route")}
@@ -381,7 +384,7 @@ export default function EgressFields({
       )}
       {testResult?.fix && <RouteFix fix={testResult.fix} onDone={onTest} />}
       {/* S2S-128: certificado de la conexión (confiar, dejar de confiar, importar) */}
-      <TlsTrustBlock connId={connId} tls={testResult?.tls ?? null} trusted={trusted} onChanged={onTrustChanged} />
+      <TlsTrustBlock connId={connId} tls={testResult?.tls ?? null} trusted={trusted} apiBase={apiBase} onChanged={onTrustChanged} />
     </fieldset>
   );
 }

@@ -30,7 +30,7 @@ import time
 import urllib.parse
 from typing import Any
 
-from app.modules.integrations import git_connections as gc
+from app.modules.integrations import egress_store as es
 from app.modules.integrations import net_interfaces as ni
 from app.modules.integrations import ntlm
 from app.modules.integrations.net_interfaces import EgressError
@@ -351,7 +351,7 @@ def _ntlm_tunnel(p: dict[str, Any], target: str, password: str) -> socket.socket
 def proxy_tunnel(conn_id: str, p: dict[str, Any], host: str, port: int) -> socket.socket:
     """Túnel `CONNECT host:port` a través del proxy de la conexión, con su autenticación."""
     target = f"[{host}]:{port}" if ":" in host and not host.startswith("[") else f"{host}:{port}"
-    password = gc.proxy_password(conn_id) if p["auth"] != "none" else ""
+    password = es.proxy_password(conn_id) if p["auth"] != "none" else ""
     if p["auth"] == "ntlm":
         return _ntlm_tunnel(p, target, password)
     first = _basic(p["user"], password) if p["auth"] == "basic" else None
@@ -382,14 +382,13 @@ def _pinned_ip(conn_id: str, route: dict, host: str) -> str | None:
     ip = route.get("server_ip")
     if not ip:
         return None
-    conn = gc.get(conn_id) or {}
-    own = (urllib.parse.urlsplit(conn.get("url") or "").hostname or conn.get("host") or "").lower()
-    return ip if host.strip("[]").lower().rstrip(".") == own.rstrip(".") else None
+    target = host.strip("[]").lower().rstrip(".")
+    return ip if any(target == h.rstrip(".") for h in es.own_hosts(conn_id)) else None
 
 
 def dial_info(conn_id: str, host: str, port: int) -> tuple[socket.socket, dict[str, Any]]:
     """Conexión TCP con host:port por la ruta de la conexión, y por dónde salió. Nunca usa otra salida."""
-    route = gc.egress(conn_id)
+    route = es.get_egress(conn_id)
     if route["mode"] == "interface":
         pinned = _pinned_ip(conn_id, route, host)
         return ni.connect(host, port, route["interface"], timeout=CONNECT_TIMEOUT,
@@ -419,6 +418,137 @@ def _reply(sock: socket.socket, status: str, headers: dict[str, str] | None = No
         sock.sendall(head.encode("iso-8859-1") + data)
     except OSError:
         pass
+
+
+def _read_request_body(client: socket.socket, headers: list[tuple[str, str]], rest: bytes) -> bytes:
+    """Lee el cuerpo de una petición HTTP entrante (hasta Content-Length) para poder reenviarlo tras un 407."""
+    length_vals = _get(headers, "Content-Length")
+    if not length_vals:
+        return rest
+    try:
+        length = int(length_vals[0])
+    except ValueError:
+        return rest
+    if length <= len(rest):
+        return rest
+    if length > 16 * 1024 * 1024:
+        raise EgressError("proxy-connect", "el cuerpo de la petición supera el límite de 16 MB para reenvío HTTP")
+    client.settimeout(HEADER_TIMEOUT)
+    chunks = [rest]
+    remaining = length - len(rest)
+    while remaining > 0:
+        chunk = client.recv(min(65536, remaining))
+        if not chunk:
+            break
+        chunks.append(chunk)
+        remaining -= len(chunk)
+    return b"".join(chunks)
+
+
+def _proxy_http_once(
+    p: dict[str, Any],
+    method: str,
+    target: str,
+    version: str,
+    keep: list[tuple[str, str]],
+    body: bytes,
+    auth_header: str | None,
+    *,
+    sock: socket.socket | None = None,
+    keep_alive: bool = False,
+) -> tuple[socket.socket, int, bytes, list[tuple[str, str]], bytes]:
+    s = sock if sock is not None else _to_proxy(p)
+    lines = [f"{method} {target} {version}"]
+    lines.extend(f"{k}: {v}" for k, v in keep)
+    if auth_header:
+        lines.append(f"Proxy-Authorization: {auth_header}")
+    if keep_alive:
+        lines.append("Proxy-Connection: keep-alive")
+        lines.append("Connection: keep-alive")
+    else:
+        lines.append("Proxy-Connection: close")
+        lines.append("Connection: close")
+    req_bytes = ("\r\n".join(lines) + "\r\n\r\n").encode("iso-8859-1") + body
+    try:
+        s.sendall(req_bytes)
+        resp_head, resp_rest = _read_head(s, CONNECT_TIMEOUT)
+    except (OSError, ConnectionError) as e:
+        s.close()
+        raise EgressError("proxy-connect", f"{p['host']}:{p['port']}: {e}") from None
+    status_line, resp_headers = _parse_head(resp_head)
+    m = re.match(r"HTTP/\d\.\d\s+(\d{3})", status_line)
+    status = int(m.group(1)) if m else 0
+    return s, status, resp_head, resp_headers, resp_rest
+
+
+def _proxy_http_forward(
+    conn_id: str,
+    p: dict[str, Any],
+    method: str,
+    target: str,
+    version: str,
+    keep: list[tuple[str, str]],
+    body: bytes,
+) -> tuple[socket.socket, bytes, bytes]:
+    """S2S-083: reenvío HTTP plano por proxy (`GET http://host:port/path HTTP/1.1`) con Basic/Digest/NTLMv2.
+    Usado cuando el proxy prohíbe `CONNECT` a puertos distintos de 443 (p. ej. Squid con HTTP 403/405/501)."""
+    password = es.proxy_password(conn_id) if p["auth"] != "none" else ""
+    if p["auth"] == "ntlm":
+        negotiate = ntlm.negotiate_message()
+        sock, status, resp_head, resp_headers, resp_rest = _proxy_http_once(
+            p, method, target, version, keep, body, "NTLM " + base64.b64encode(negotiate).decode(), keep_alive=True
+        )
+        if status != 407:
+            return sock, resp_head, resp_rest
+        token = next((m.group(1) for v in _get(resp_headers, "Proxy-Authenticate")
+                      for m in [re.match(r"(?i)^\s*NTLM\s+([A-Za-z0-9+/=]+)\s*$", v)] if m), None)
+        if token is None:
+            sock.close()
+            offered = _offered(resp_headers)
+            if "NTLM" in offered:
+                raise EgressError("proxy-auth", "el proxy no envió el desafío NTLM")
+            raise EgressError("proxy-auth-method", offered)
+        closing = any(v.lower() == "close" for v in _get(resp_headers, "Proxy-Connection") + _get(resp_headers, "Connection"))
+        try:
+            challenge = ntlm.Challenge(base64.b64decode(token))
+            if closing:
+                raise ConnectionError("el proxy cierra la conexión tras el desafío")
+            _drain_body(sock, resp_headers, resp_rest)
+        except (ValueError, ConnectionError, OSError) as e:
+            sock.close()
+            code = "proxy-ntlm-closed" if isinstance(e, (ConnectionError, OSError)) else "proxy-auth"
+            raise EgressError(code, str(e)) from None
+        auth = ntlm.authenticate_message(negotiate, challenge, p["user"], password)
+        sock, status, resp_head, resp_headers, resp_rest = _proxy_http_once(
+            p, method, target, version, keep, body, "NTLM " + base64.b64encode(auth).decode(), sock=sock, keep_alive=False
+        )
+        if status == 407:
+            sock.close()
+            raise EgressError("proxy-auth", "el proxy rechaza el usuario o la contraseña (NTLM)")
+        return sock, resp_head, resp_rest
+
+    first = _basic(p["user"], password) if p["auth"] == "basic" else None
+    sock, status, resp_head, resp_headers, resp_rest = _proxy_http_once(
+        p, method, target, version, keep, body, first, keep_alive=False
+    )
+    if status == 407 and p["auth"] == "digest":
+        sock.close()
+        challenge = _pick_digest(parse_challenges(_get(resp_headers, "Proxy-Authenticate")))
+        if not challenge:
+            raise EgressError("proxy-auth-method", _offered(resp_headers))
+        sock, status, resp_head, resp_headers, resp_rest = _proxy_http_once(
+            p, method, target, version, keep, body,
+            digest_header(challenge, p["user"], password, method, target), keep_alive=False
+        )
+    if status == 407:
+        sock.close()
+        offered = _offered(resp_headers)
+        if p["auth"] == "none":
+            raise EgressError("proxy-auth-required", offered)
+        if offered and _SCHEME_NAMES[p["auth"]] not in offered.split(", "):
+            raise EgressError("proxy-auth-method", offered)
+        raise EgressError("proxy-auth", "el proxy rechaza el usuario o la contraseña")
+    return sock, resp_head, resp_rest
 
 
 class _Handler(socketserver.BaseRequestHandler):
@@ -487,12 +617,26 @@ class _Handler(socketserver.BaseRequestHandler):
             _reply(client, "400 Bad Request")
             return
         host, port = u.hostname, u.port or 80
-        route = gc.egress(conn_id)
+        route = es.get_egress(conn_id)
         keep = [(k, v) for k, v in headers if k.lower() not in ("proxy-authorization", "proxy-connection", "connection")]
         try:
             if route["mode"] == "proxy":
-                # Por el proxy de la conexión: CONNECT al puerto del servidor (mismo camino que HTTPS)
-                upstream = proxy_tunnel(conn_id, route["proxy"], host, port)
+                try:
+                    # Por el proxy de la conexión: primero CONNECT; si el proxy prohíbe CONNECT fuera de 443
+                    # (403/405/501), reenvío HTTP estándar con la misma autenticación (S2S-083).
+                    upstream = proxy_tunnel(conn_id, route["proxy"], host, port)
+                except EgressError as e:
+                    if e.code == "proxy-connect" and re.search(r"respondió (?:403|405|501)\b", e.detail):
+                        body = _read_request_body(client, keep, rest)
+                        upstream, resp_head, resp_rest = _proxy_http_forward(
+                            conn_id, route["proxy"], method, target, version, keep, body
+                        )
+                        _last_error.pop(conn_id, None)
+                        with upstream:
+                            client.sendall(resp_head + b"\r\n\r\n" + resp_rest)
+                            _relay(client, upstream)
+                        return
+                    raise
             else:
                 upstream = dial(conn_id, host, port)
         except EgressError as e:

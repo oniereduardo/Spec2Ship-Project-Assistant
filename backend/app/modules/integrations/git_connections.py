@@ -18,6 +18,8 @@ import urllib.parse
 
 from app.core import settings
 from app.core import secrets
+from app.modules.integrations import egress_store as es
+from app.modules.integrations.egress_store import EGRESS_MODES, EgressInvalid, PROXY_AUTH
 
 PROVIDERS = {
     "gitlab": {"name": "GitLab", "url_key": "gitlab_url", "token_key": "gitlab_token", "url_example": "https://gitlab.com"},
@@ -154,21 +156,7 @@ def guess_provider(remotes: list[dict]) -> str | None:
     return None
 
 
-# ── S2S-126: ruta de salida por conexión ────────────────────────────────────────────────────────────────────────
-
-EGRESS_MODES = ("system", "interface", "proxy")
-PROXY_AUTH = ("none", "basic", "digest", "ntlm")  # ntlm: S2S-127, solo NTLMv2
-_HOST = re.compile(r"^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$")
-_IFACE = re.compile(r"^[^\x00-\x1f\x7f]{1,128}$")
-
-
-class EgressInvalid(ValueError):
-    """Ruta de salida no válida: `field` es el campo del formulario (mode, interface, proxy.host…)."""
-
-    def __init__(self, field: str, message: str) -> None:
-        super().__init__(message)
-        self.field = field
-
+# ── S2S-126: ruta de salida por conexión (delegada en egress_store, S2S-083) ────────────────────────────────────
 
 def proxy_password_key(conn_id: str) -> str:
     return f"conn_{conn_id}_proxy_password"
@@ -177,18 +165,7 @@ def proxy_password_key(conn_id: str) -> str:
 def egress(conn_id: str) -> dict:
     """Ruta de salida guardada, normalizada. Sin configuración: {"mode": "system"} (como hasta ahora)."""
     raw = (settings.load().get("git_egress") or {}).get(conn_id)
-    if not isinstance(raw, dict) or raw.get("mode") not in EGRESS_MODES or raw.get("mode") == "system":
-        return {"mode": "system"}
-    if raw["mode"] == "interface":
-        out = {"mode": "interface", "interface": str(raw.get("interface") or "")}
-        if raw.get("server_ip"):  # S2S-135: IP fija del servidor (la VPN bloquea el DNS fuera de su túnel)
-            out["server_ip"] = str(raw["server_ip"])
-        return out
-    p = raw.get("proxy") if isinstance(raw.get("proxy"), dict) else {}
-    return {"mode": "proxy", "proxy": {"host": str(p.get("host") or ""), "port": int(p.get("port") or 0),
-                                       "auth": p.get("auth") if p.get("auth") in PROXY_AUTH else "none",
-                                       "user": str(p.get("user") or ""),
-                                       "via_interface": str(p.get("via_interface") or "")}}
+    return es.normalize_egress(raw)
 
 
 def egress_public(conn_id: str) -> dict:
@@ -203,78 +180,10 @@ def proxy_password(conn_id: str) -> str:
     return secrets.get(proxy_password_key(conn_id))
 
 
-def _valid_host(host: str) -> bool:
-    h = host[1:-1] if host.startswith("[") and host.endswith("]") else host
-    try:
-        ipaddress.ip_address(h)
-        return True
-    except ValueError:
-        return bool(_HOST.match(host))
-
-
-def _check_server_ip(value: object) -> str:
-    """S2S-135: IP fija del servidor, opcional. Solo una IP literal: el nombre sigue siendo el de la conexión (TLS)."""
-    v = str(value or "").strip()
-    if not v:
-        return ""
-    try:
-        return str(ipaddress.ip_address(v[1:-1] if v.startswith("[") and v.endswith("]") else v))
-    except ValueError:
-        raise EgressInvalid("server_ip", "Escribe solo una IP (por ejemplo 10.50.0.204), sin nombre ni puerto") from None
-
-
-def _check_interface(value: str, field: str, known: set[str] | None) -> str:
-    v = (value or "").strip()
-    if not v or not _IFACE.match(v):
-        raise EgressInvalid(field, "Elige una red del equipo")
-    if known is not None and v not in known:
-        raise EgressInvalid(field, f"La red «{v}» no está en este equipo (¿VPN desconectada?)")
-    return v
-
-
 def validate_egress(conn_id: str, data: dict, password: str | None, known_interfaces: set[str] | None) -> dict:
     """Normaliza y valida la ruta que llega del panel. `password` None = conservar la guardada.
     `known_interfaces` None = no comprobar que la red exista (pruebas)."""
-    if not isinstance(data, dict):
-        raise EgressInvalid("mode", "Ruta de salida no válida")
-    mode = data.get("mode") or "system"
-    if mode not in EGRESS_MODES:
-        raise EgressInvalid("mode", f"Modo de salida desconocido: {mode}")
-    if mode == "system":
-        return {"mode": "system"}
-    if mode == "interface":
-        out = {"mode": "interface", "interface": _check_interface(data.get("interface", ""), "interface", known_interfaces)}
-        server_ip = _check_server_ip(data.get("server_ip"))
-        if server_ip:
-            out["server_ip"] = server_ip
-        return out
-    p = data.get("proxy") if isinstance(data.get("proxy"), dict) else {}
-    host = str(p.get("host") or "").strip()
-    if not host or "://" in host or "/" in host or "@" in host or not _valid_host(host):
-        raise EgressInvalid("proxy.host", "Escribe solo el nombre o la IP del proxy, sin http://, ruta ni usuario")
-    try:
-        port = int(p.get("port"))
-    except (TypeError, ValueError):
-        port = 0
-    if not 1 <= port <= 65535:
-        raise EgressInvalid("proxy.port", "El puerto del proxy va de 1 a 65535")
-    auth = p.get("auth") or "none"
-    if auth not in PROXY_AUTH:
-        raise EgressInvalid("proxy.auth", f"Autenticación desconocida: {auth}")
-    user = str(p.get("user") or "").strip() if auth != "none" else ""
-    if auth != "none":
-        if not user or len(user) > 256 or any(ord(ch) < 32 for ch in user) or (auth == "basic" and ":" in user):
-            raise EgressInvalid("proxy.user", "Escribe el usuario del proxy" + (" (sin «:»)" if ":" in user else ""))
-        if auth == "ntlm" and (user.endswith("\\") or user.startswith("@") or user.endswith("@")):
-            raise EgressInvalid("proxy.user", "Escribe el usuario como DOMINIO\\usuario o usuario@dominio")
-        if not (password or (password is None and proxy_password(conn_id))):
-            raise EgressInvalid("proxy.password", "Escribe la contraseña del proxy")
-        if password is not None and any(ord(ch) < 32 for ch in password):
-            raise EgressInvalid("proxy.password", "La contraseña del proxy tiene caracteres no válidos")
-    via = str(p.get("via_interface") or "").strip()
-    if via:
-        via = _check_interface(via, "proxy.via_interface", known_interfaces)
-    return {"mode": "proxy", "proxy": {"host": host, "port": port, "auth": auth, "user": user, "via_interface": via}}
+    return es.validate_egress(data, password, known_interfaces, has_saved_password=bool(proxy_password(conn_id)))
 
 
 def set_egress(conn_id: str, data: dict, password: str | None = None,
