@@ -26,6 +26,7 @@ PROFILE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,40}$")
 
 # S2S-105 / #1177: comandos CLI no interactivos por defecto para el ejecutor de agentes (desactivado por defecto)
 DEFAULT_RUNNER_COMMANDS: dict[str, list[str]] = {
+    "Antigravity": ["agy", "-p", "{prompt}"],
     "Claude Code": ["claude", "-p", "{prompt}"],
     "OpenCode": ["opencode", "run", "{prompt}"],
     "GitHub Copilot": ["copilot", "-p", "{prompt}"],
@@ -37,6 +38,7 @@ DEFAULT_RUNNER_COMMANDS: dict[str, list[str]] = {
 
 # Metadatos de adaptadores CLI (#1177): archivos de configuración del usuario respetados en solo lectura
 RUNNER_ADAPTERS: dict[str, dict[str, Any]] = {
+    "Antigravity": {"command": DEFAULT_RUNNER_COMMANDS["Antigravity"], "readonly_configs": ["~/.gemini/config/hooks.json", "~/.gemini/GEMINI.md"]},
     "Claude Code": {"command": DEFAULT_RUNNER_COMMANDS["Claude Code"], "readonly_configs": ["~/.claude/settings.json"]},
     "OpenCode": {"command": DEFAULT_RUNNER_COMMANDS["OpenCode"], "readonly_configs": ["~/.config/opencode/opencode.json"]},
     "GitHub Copilot": {"command": DEFAULT_RUNNER_COMMANDS["GitHub Copilot"], "readonly_configs": ["~/.copilot/config.json"]},

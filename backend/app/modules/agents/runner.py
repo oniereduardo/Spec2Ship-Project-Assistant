@@ -68,10 +68,28 @@ def _all_perms() -> dict[str, dict[str, dict[str, Any]]]:
     return {k: dict(v) for k, v in raw.items() if isinstance(v, dict)} if isinstance(raw, dict) else {}
 
 
+_EXTRA_BIN_DIRS = (
+    "~/.gemini/bin",
+    "~/.local/bin",
+    "/opt/homebrew/bin",
+    "/usr/local/bin",
+)
+
+
+def _augmented_path(base_path: str | None = None) -> str:
+    parts = [p for p in (base_path if base_path is not None else os.environ.get("PATH", "")).split(os.pathsep) if p]
+    for d in _EXTRA_BIN_DIRS:
+        exp = os.path.expanduser(d)
+        if exp not in parts and os.path.isdir(exp):
+            parts.append(exp)
+    return os.pathsep.join(parts)
+
+
 def get_runner_config(project_id: str = "") -> dict[str, Any]:
     perms = _all_perms()
+    search_path = _augmented_path()
     defaults = {
-        name: {"command": cmd, "binary": cmd[0], "available": bool(shutil.which(cmd[0]))}
+        name: {"command": cmd, "binary": cmd[0], "available": bool(shutil.which(cmd[0], path=search_path))}
         for name, cmd in profiles.DEFAULT_RUNNER_COMMANDS.items()
     }
     if project_id:
@@ -392,8 +410,10 @@ def start_run(
     argv = _build_argv(template, full_prompt)
 
     run_id = uuid.uuid4().hex[:12]
+    aug_path = _augmented_path()
     env = {
         **os.environ,
+        "PATH": aug_path,
         "ORCH_AGENT": agent,
         "X_ORCH_AGENT": agent,
         "ORCH_PROJECT": project_id,
@@ -403,9 +423,12 @@ def start_run(
     if task_id:
         env["ORCH_TASK_ID"] = str(task_id)
 
+    resolved_bin = shutil.which(argv[0], path=aug_path)
+    exec_argv = [resolved_bin, *argv[1:]] if resolved_bin else argv
+
     try:
         proc = subprocess.Popen(
-            argv,
+            exec_argv,
             cwd=str(proj_path),
             env=env,
             stdout=subprocess.PIPE,
