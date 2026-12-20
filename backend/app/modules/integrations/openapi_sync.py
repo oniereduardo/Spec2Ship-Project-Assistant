@@ -326,8 +326,7 @@ def _fetch_wso2(cfg: dict, cid: str, allow_dcr: bool, log: list[str], *, route_i
     # Descubrimiento: las APIs que el usuario puede ver (útil si el id cambió al publicar una versión nueva)
     auths = [("bearer", {"Authorization": f"Bearer {t}"}) for t in tokens[:1]] + ([("basic", {"Authorization": basic})] if basic else [])
     for prefix in ("devportal/v3", "publisher/v4", "publisher/v3"):
-        prefix_auths = [*auths, ("anónimo", {})] if prefix.startswith("devportal/") else auths
-        for label, h in prefix_auths:
+        for label, h in auths:
             try:
                 status, body = _request(f"{am}/api/am/{prefix}/apis?limit=50", headers=h, verify=verify, route_id=route_id)
             except OpenApiError:
@@ -342,15 +341,18 @@ def _fetch_wso2(cfg: dict, cid: str, allow_dcr: bool, log: list[str], *, route_i
                     if spec := attempt(u, h, f"API {it.get('name', aid)} · {label}"):
                         log.append(f"Contrato encontrado en la API «{it.get('name', aid)}» ({aid}); actualiza api_id")
                         return spec
-    raise OpenApiError(_wso2_failure(log))
+    raise OpenApiError(_wso2_failure(log, allow_dcr=allow_dcr, has_dcr=bool(secret(cid, "dcr_client_id"))))
 
 
-def _wso2_failure(log: list[str], timeout: bool = False) -> str:
+def _wso2_failure(log: list[str], timeout: bool = False, *, allow_dcr: bool = True, has_dcr: bool = True) -> str:
     codes = re.findall(r"→ (\d{3})", "\n".join(log))
     if codes and codes.count("503") >= len(codes) * 0.8:
         return "WSO2 responde 503 (Service Unavailable) a todas las peticiones: revisa la VPN —algunos servidores solo responden con ella y otros sin ella— o prueba más tarde"
     if timeout:
         return f"WSO2 no devolvió el contrato en {WSO2_BUDGET} s (revisa la red: algunos servidores solo responden con o sin VPN)"
+    if not allow_dcr and not has_dcr and "401" in codes:
+        return ("WSO2 rechazó la autenticación en el API Manager (401) y aún no hay un cliente DCR registrado: "
+                "activa «Permitir registro DCR en WSO2» al probar o sincronizar para obtener acceso a las APIs privadas")
     return ("WSO2 no devolvió el contrato con ninguna estrategia (revisa usuario, cliente y api_id, "
             "y si el servidor solo responde con o sin VPN)")
 
