@@ -12,6 +12,7 @@ def test_notifications_crud_and_task_done_trigger(client):
         "agent": "Antigravity",
         "estimated_hours": 3.0,
     }).json()
+    client.patch(f"/api/tasks/{t['id']}", json={"status": "in_progress", "agent": "Antigravity"})
     client.patch(f"/api/tasks/{t['id']}", json={"status": "done", "agent": "Antigravity"})
 
     res = client.get("/api/notifications").json()

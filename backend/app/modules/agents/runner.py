@@ -8,7 +8,6 @@ Reglas de seguridad:
 from __future__ import annotations
 
 import asyncio
-import fcntl
 import json
 import os
 import queue
@@ -18,7 +17,6 @@ import shutil
 import signal
 import struct
 import subprocess
-import termios
 import threading
 import time
 import uuid
@@ -27,9 +25,13 @@ from pathlib import Path
 from typing import Any, AsyncIterator, Literal
 
 try:
+    import fcntl as _fcntl
     import pty as _pty
+    import termios as _termios
 except ImportError:  # Windows
+    _fcntl = None
     _pty = None
+    _termios = None
 
 from app.core import events, settings
 from app.db import now
@@ -788,10 +790,11 @@ def start_run(
             master_fd, slave_fd = _pty.openpty()
             try:
                 # Dar tamaño real de terminal (40x120) y TERM para que TUIs (Ink/Freebuff) monten su input
-                try:
-                    fcntl.ioctl(slave_fd, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 120, 0, 0))
-                except OSError:
-                    pass
+                if _fcntl is not None and _termios is not None:
+                    try:
+                        _fcntl.ioctl(slave_fd, _termios.TIOCSWINSZ, struct.pack("HHHH", 40, 120, 0, 0))
+                    except OSError:
+                        pass
                 pty_env = {**env, "TERM": "xterm-256color", "COLUMNS": "120", "LINES": "40"}
                 proc = subprocess.Popen(
                     exec_argv,

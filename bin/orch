@@ -380,6 +380,8 @@ def hook_inbox(mode="auto", agent=None):
         for candidate in cwds:
             cwd = os.path.normcase(os.path.realpath(candidate))
             for p in projects:
+                if not p.get("path"):
+                    continue
                 root = os.path.normcase(os.path.realpath(p["path"]))
                 if (cwd == root or cwd.startswith(root + os.sep)) and (not best or len(root) > len(best[1])):
                     best = (p["id"], root)
@@ -396,7 +398,8 @@ def hook_inbox(mode="auto", agent=None):
             for candidate in cwds:
                 cwd = os.path.normcase(os.path.realpath(candidate))
                 scope += [p["id"] for p in projects
-                          if os.path.normcase(os.path.realpath(p["path"])).startswith(cwd.rstrip(os.sep) + os.sep)
+                          if p.get("path")
+                          and os.path.normcase(os.path.realpath(p["path"])).startswith(cwd.rstrip(os.sep) + os.sep)
                           and p["id"] not in scope]
             if not scope:
                 return finish_empty()

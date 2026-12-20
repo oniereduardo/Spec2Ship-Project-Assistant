@@ -55,8 +55,13 @@ def _route_module_id(path: str) -> str:
 
 def _emit_http_graph_activity(method: str, path: str, pid: str) -> None:
     """Emite `graph.activity` con el contrato/módulo objetivo para iluminar la arista desde el nodo principal."""
-    # /api/mcp y endpoints de grafo ya emiten su propio graph.activity más específico
-    if path.startswith("/api/mcp") or path.startswith("/api/graph/") or path.startswith("/api/memory-graph/"):
+    # /api/mcp, /api/docs/file y endpoints de grafo ya emiten su propio graph.activity más específico
+    if (
+        path.startswith("/api/mcp")
+        or path.startswith("/api/graph/")
+        or path.startswith("/api/memory-graph/")
+        or path == "/api/docs/file"
+    ):
         return
     norm_path = _NUM_SEG_RE.sub("/{id}", path.rstrip("/") or "/")
     canonical_key = f"api:rest:{method}:{norm_path}"
