@@ -60,11 +60,15 @@ export const INSTRUCTIONS_FILE_LABEL = {
 
 export function deliveryMeta(delivery, installed, lang = 'es') {
   const en = lang === 'en'
-  const isCustomAuto = delivery && delivery !== 'manual' && delivery !== 'none'
-  if (AUTO_DELIVERY_TYPES.has(delivery) || isCustomAuto) {
+  if (AUTO_DELIVERY_TYPES.has(delivery)) {
     return installed === false
       ? { label: en ? 'Automatic · not installed' : 'Automático · sin instalar', short: en ? 'Automatic' : 'Automático', color: '#D29922', bg: 'rgba(210,153,34,.14)', isAuto: true }
       : { label: en ? 'Automatic' : 'Automático', short: en ? 'Automatic' : 'Automático', color: '#2FB67C', bg: 'rgba(47,182,124,.14)', isAuto: true }
+  }
+  if (delivery && delivery !== 'manual' && delivery !== 'none') {
+    return installed === true
+      ? { label: en ? 'Automatic' : 'Automático', short: en ? 'Automatic' : 'Automático', color: '#2FB67C', bg: 'rgba(47,182,124,.14)', isAuto: true }
+      : { label: 'MCP / CLI', short: 'MCP / CLI', color: '#4C8DFF', bg: 'rgba(76,141,255,.14)', isAuto: false }
   }
   if (delivery === 'none') {
     return { label: en ? 'No inbox' : 'Sin buzón', short: en ? 'No inbox' : 'Sin buzón', color: 'var(--muted)', bg: 'var(--elev)', isAuto: false }
