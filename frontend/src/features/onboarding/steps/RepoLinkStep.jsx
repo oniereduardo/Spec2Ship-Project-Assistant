@@ -1,5 +1,5 @@
 import { useT } from "@/core/i18n";
-import { Btn, inputStyle } from "@/shared/components/Form";
+import { Btn, Select } from "@/shared/components/Form";
 
 const LAYER_KINDS = [
   ["backend", "Backend", "Backend"],
@@ -155,26 +155,25 @@ export default function RepoLinkStep({
                   {cur.reason ? ` — ${cur.reason}` : ""}
                 </div>
               </div>
-              <select
-                aria-label={L(`Proyecto lógico para ${repo.name}`, `Logical project for ${repo.name}`)}
+              <Select
+                ariaLabel={L(`Proyecto lógico para ${repo.name}`, `Logical project for ${repo.name}`)}
                 value={cur.logical_project_id || ""}
-                onChange={(e) => onChangeLink(repo.path, { ...cur, logical_project_id: e.target.value })}
-                style={{ ...inputStyle, width: 175, fontSize: 12, padding: "5px 8px" }}
-              >
-                <option value="">{L("Asignar proyecto…", "Assign project…")}</option>
-                {logicalOptions.map((lp) => (
-                  <option key={lp.id} value={lp.id}>{lp.name}</option>
-                ))}
-              </select>
-              <select
-                aria-label={L(`Capa para ${repo.name}`, `Layer for ${repo.name}`)}
+                placeholder={L("Asignar proyecto…", "Assign project…")}
+                onChange={(val) => onChangeLink(repo.path, { ...cur, logical_project_id: val })}
+                options={[
+                  { value: "", label: L("Sin proyecto", "No project") },
+                  ...logicalOptions.map((lp) => ({ value: lp.id, label: lp.name })),
+                ]}
+                style={{ width: 175, fontSize: 12, padding: "5px 8px" }}
+              />
+              <Select
+                ariaLabel={L(`Capa para ${repo.name}`, `Layer for ${repo.name}`)}
                 value={cur.layer_kind || ""}
-                onChange={(e) => onChangeLink(repo.path, { ...cur, layer_kind: e.target.value })}
-                style={{ ...inputStyle, width: 130, fontSize: 12, padding: "5px 8px" }}
-              >
-                <option value="">{L("Elegir capa…", "Choose layer…")}</option>
-                {LAYER_KINDS.map(([k, es, en]) => <option key={k} value={k}>{L(es, en)}</option>)}
-              </select>
+                placeholder={L("Elegir capa…", "Choose layer…")}
+                onChange={(val) => onChangeLink(repo.path, { ...cur, layer_kind: val })}
+                options={LAYER_KINDS.map(([k, es, en]) => ({ value: k, label: L(es, en) }))}
+                style={{ width: 130, fontSize: 12, padding: "5px 8px" }}
+              />
               {onUncheckRepo && (
                 <Btn type="button" variant="ghost" onClick={() => onUncheckRepo(repo.path)} style={{ padding: "4px 8px", fontSize: 11 }}>
                   {L("Desmarcar", "Uncheck")}

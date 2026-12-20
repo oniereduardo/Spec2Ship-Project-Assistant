@@ -73,9 +73,8 @@ function AnalyzerSelect({ value, options, disabled, onChange, ariaLabel }) {
   const measure = useCallback(() => {
     const btn = btnRef.current;
     if (!btn) return;
-    const card = btn.closest("[data-project-card]") || btn;
-    const r = card.getBoundingClientRect();
-    const gap = 6;
+    const r = btn.getBoundingClientRect();
+    const gap = 5;
     const maxH = 260;
     const spaceBelow = window.innerHeight - r.bottom - gap - 12;
     const spaceAbove = r.top - gap - 12;
@@ -84,13 +83,15 @@ function AnalyzerSelect({ value, options, disabled, onChange, ariaLabel }) {
       120,
       Math.min(maxH, above ? spaceAbove : spaceBelow),
     );
+    const width = Math.max(r.width, 220);
+    const left = Math.max(8, Math.min(r.left, window.innerWidth - width - 8));
     setPos({
-      left: r.left,
-      width: r.width,
+      left,
+      width,
       top: above ? undefined : r.bottom + gap,
       bottom: above ? window.innerHeight - r.top + gap : undefined,
       maxHeight: height,
-      origin: above ? "bottom center" : "top center",
+      origin: above ? "bottom left" : "top left",
     });
   }, []);
 

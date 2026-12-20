@@ -1,5 +1,5 @@
 import { useT } from "@/core/i18n";
-import { Btn, inputStyle } from "@/shared/components/Form";
+import { Btn, Select, inputStyle } from "@/shared/components/Form";
 
 const PROJECT_TYPES = [
   ["mobile_app", "Aplicación móvil", "Mobile app"],
@@ -156,26 +156,20 @@ export default function LogicalProjectsStep({ drafts, setDrafts }) {
                   placeholder={L("Nombre del producto (ej. NovaWallet)", "Product name (e.g. NovaWallet)")}
                   style={{ ...inputStyle, fontSize: 13, padding: "7px 10px", fontWeight: 500 }}
                 />
-                <select
-                  aria-label={L("Tipo de proyecto", "Project type")}
+                <Select
+                  ariaLabel={L("Tipo de proyecto", "Project type")}
                   value={lp.project_type}
-                  onChange={(e) => updateItem(idx, { project_type: e.target.value })}
-                  style={{ ...inputStyle, fontSize: 12.5, padding: "7px 8px" }}
-                >
-                  {PROJECT_TYPES.map(([k, es, en]) => (
-                    <option key={k} value={k}>{L(es, en)}</option>
-                  ))}
-                </select>
-                <select
-                  aria-label={L("Metodología", "Methodology")}
+                  onChange={(val) => updateItem(idx, { project_type: val })}
+                  options={PROJECT_TYPES.map(([k, es, en]) => ({ value: k, label: L(es, en) }))}
+                  style={{ fontSize: 12.5, padding: "7px 8px" }}
+                />
+                <Select
+                  ariaLabel={L("Metodología", "Methodology")}
                   value={lp.methodology_key}
-                  onChange={(e) => updateItem(idx, { methodology_key: e.target.value })}
-                  style={{ ...inputStyle, fontSize: 12.5, padding: "7px 8px" }}
-                >
-                  {METHODOLOGIES.map(([k, label]) => (
-                    <option key={k} value={k}>{label}</option>
-                  ))}
-                </select>
+                  onChange={(val) => updateItem(idx, { methodology_key: val })}
+                  options={METHODOLOGIES.map(([k, label]) => ({ value: k, label }))}
+                  style={{ fontSize: 12.5, padding: "7px 8px" }}
+                />
                 {drafts.length > 1 && (
                   <button
                     type="button"
@@ -207,40 +201,35 @@ export default function LogicalProjectsStep({ drafts, setDrafts }) {
                         background: "var(--bg)",
                       }}
                     >
-                      <select
-                        aria-label={L("Tipo de capa", "Layer kind")}
+                      <Select
+                        ariaLabel={L("Tipo de capa", "Layer kind")}
                         value={ly.kind}
-                        onChange={(e) => {
-                          const next = lp.layers.map((x, j) => (j === li ? { ...x, kind: e.target.value } : x));
+                        onChange={(val) => {
+                          const next = lp.layers.map((x, j) => (j === li ? { ...x, kind: val } : x));
                           updateItem(idx, { layers: next });
                         }}
-                        style={{ ...inputStyle, width: 112, fontSize: 11.5, padding: "4px 6px", border: "none", background: "transparent" }}
-                      >
-                        {LAYER_KINDS.map(([k, es, en]) => <option key={k} value={k}>{L(es, en)}</option>)}
-                      </select>
+                        options={LAYER_KINDS.map(([k, es, en]) => ({ value: k, label: L(es, en) }))}
+                        style={{ width: 112, fontSize: 11.5, padding: "4px 6px", border: "none", background: "transparent" }}
+                      />
                       <span style={{ width: 1, height: 16, background: "var(--line)" }} />
-                      <select
-                        aria-label={L("Lenguaje o stack", "Language or stack")}
+                      <Select
+                        ariaLabel={L("Lenguaje o stack", "Language or stack")}
                         value={ly.stack || ""}
-                        onChange={(e) => {
-                          const val = e.target.value;
+                        placeholder={L("Elegir lenguaje…", "Choose language…")}
+                        onChange={(val) => {
                           const meta = STACK_META[val];
                           const next = lp.layers.map((x, j) =>
                             j === li ? { ...x, stack: val, analyzer: meta?.analyzer || "auto", kind: meta?.kind || x.kind } : x,
                           );
                           updateItem(idx, { layers: next });
                         }}
-                        style={{ ...inputStyle, width: 170, fontSize: 11.5, padding: "4px 6px", border: "none", background: "transparent" }}
-                      >
-                        <option value="">{L("Elegir lenguaje…", "Choose language…")}</option>
-                        {STACK_GROUPS.map((grp) => (
-                          <optgroup key={grp.en} label={L(grp.es, grp.en)}>
-                            {grp.items.map((it) => (
-                              <option key={it.value} value={it.value}>{it.value}</option>
-                            ))}
-                          </optgroup>
-                        ))}
-                      </select>
+                        groups={STACK_GROUPS.map((grp) => ({
+                          label: L(grp.es, grp.en),
+                          options: grp.items.map((it) => ({ value: it.value, label: it.value })),
+                        }))}
+                        menuMinWidth={200}
+                        style={{ width: 170, fontSize: 11.5, padding: "4px 6px", border: "none", background: "transparent" }}
+                      />
                       {(lp.layers || []).length > 1 && (
                         <button
                           type="button"

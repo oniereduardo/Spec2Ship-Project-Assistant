@@ -3,7 +3,7 @@ import { api, qs } from "@/core/api";
 import { useData, useToast } from "@/core/live";
 import { useT } from "@/core/i18n";
 import Icon from "@/shared/components/Icons";
-import { Btn, Field, GlassTabs, Modal, inputStyle } from "@/shared/components/Form";
+import { Btn, Field, GlassTabs, Modal, Select, inputStyle } from "@/shared/components/Form";
 import Markdown from "@/shared/components/Markdown";
 import { ErrorLine } from "@/shared/components/Shared";
 
@@ -414,29 +414,22 @@ export default function Docs({ project, projects, arg, go, setCrumb }) {
             </Field>
             <div style={{ display: "grid", gridTemplateColumns: newDoc.scope === "project" ? "1fr 1fr" : "1fr", gap: 10 }}>
               <Field label={L("Ámbito", "Scope")}>
-                <select
+                <Select
                   value={newDoc.scope}
-                  onChange={(e) => setNewDoc((c) => ({ ...c, scope: e.target.value }))}
-                  style={inputStyle}
-                >
-                  <option value="global">{L("Global (user-rules)", "Global (user-rules)")}</option>
-                  {projects.length > 0 && (
-                    <option value="project">{L("Proyecto específico", "Specific project")}</option>
-                  )}
-                </select>
+                  onChange={(val) => setNewDoc((c) => ({ ...c, scope: val }))}
+                  options={[
+                    { value: "global", label: L("Global (user-rules)", "Global (user-rules)") },
+                    ...(projects.length > 0 ? [{ value: "project", label: L("Proyecto específico", "Specific project") }] : []),
+                  ]}
+                />
               </Field>
               {newDoc.scope === "project" && (
                 <Field label={L("Proyecto", "Project")}>
-                  <select
-                    required
+                  <Select
                     value={newDoc.project_id}
-                    onChange={(e) => setNewDoc((c) => ({ ...c, project_id: e.target.value }))}
-                    style={inputStyle}
-                  >
-                    {projects.map((p) => (
-                      <option key={p.id} value={p.id}>{p.name}</option>
-                    ))}
-                  </select>
+                    onChange={(val) => setNewDoc((c) => ({ ...c, project_id: val }))}
+                    options={projects.map((p) => ({ value: p.id, label: p.name }))}
+                  />
                 </Field>
               )}
             </div>

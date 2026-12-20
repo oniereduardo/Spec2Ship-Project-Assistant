@@ -3,7 +3,7 @@ import { api } from "@/core/api";
 import { useT } from "@/core/i18n";
 import { useToast } from "@/core/live";
 import { useSettings } from "@/core/settings";
-import { Btn, Field, inputStyle, Modal } from "@/shared/components/Form";
+import { Btn, Field, inputStyle, Modal, Select } from "@/shared/components/Form";
 import Icon from "@/shared/components/Icons";
 import PathBrowseButton from "@/shared/components/PathBrowseButton";
 import { ProjectIcon, StackBadges, Switch } from "@/shared/components/Shared";
@@ -421,29 +421,26 @@ export default function ConfigureProjectsSection({ allProjects = [], reloadProje
                 <span style={{ fontWeight: 500 }} className="trunc">{p.name}</span>
               </button>
               <StackBadges stack={p.stack} size={16} align="right" />
-              <select
-                aria-label={L(`Proyecto lógico de ${p.name}`, `Logical project for ${p.name}`)}
+              <Select
+                ariaLabel={L(`Proyecto lógico de ${p.name}`, `Logical project for ${p.name}`)}
                 value={p.logical_project_id || ""}
-                onChange={(e) => linkRepo(p.id, e.target.value, p.layer_kind || "")}
-                style={{ ...inputStyle, width: 155, padding: "4px 8px", fontSize: 11.5 }}
-              >
-                <option value="">{L("Sin proyecto lógico", "No logical project")}</option>
-                {logicals.map((lp) => (
-                  <option key={lp.id} value={lp.id}>{lp.name}</option>
-                ))}
-              </select>
-              <select
-                aria-label={L(`Capa de ${p.name}`, `Layer for ${p.name}`)}
+                placeholder={L("Sin proyecto lógico", "No logical project")}
+                onChange={(val) => linkRepo(p.id, val, p.layer_kind || "")}
+                options={[
+                  { value: "", label: L("Sin proyecto lógico", "No logical project") },
+                  ...logicals.map((lp) => ({ value: lp.id, label: lp.name })),
+                ]}
+                style={{ width: 165, padding: "4px 8px", fontSize: 11.5 }}
+              />
+              <Select
+                ariaLabel={L(`Capa de ${p.name}`, `Layer for ${p.name}`)}
                 value={p.layer_kind || ""}
+                placeholder={L("Capa…", "Layer…")}
                 disabled={!p.logical_project_id}
-                onChange={(e) => linkRepo(p.id, p.logical_project_id || "", e.target.value)}
-                style={{ ...inputStyle, width: 118, padding: "4px 8px", fontSize: 11.5 }}
-              >
-                <option value="">{L("Capa…", "Layer…")}</option>
-                {LAYER_KINDS.map(([k, es, en]) => (
-                  <option key={k} value={k}>{L(es, en)}</option>
-                ))}
-              </select>
+                onChange={(val) => linkRepo(p.id, p.logical_project_id || "", val)}
+                options={LAYER_KINDS.map(([k, es, en]) => ({ value: k, label: L(es, en) }))}
+                style={{ width: 122, padding: "4px 8px", fontSize: 11.5 }}
+              />
               <button
                 type="button"
                 className="hv"
@@ -622,22 +619,18 @@ export default function ConfigureProjectsSection({ allProjects = [], reloadProje
             </Field>
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
               <Field label={L("Tipo de proyecto", "Project type")}>
-                <select
+                <Select
                   value={editingLp.data.project_type}
-                  onChange={(e) => setEditingLp((cur) => ({ ...cur, data: { ...cur.data, project_type: e.target.value } }))}
-                  style={inputStyle}
-                >
-                  {PROJECT_TYPES.map(([k, es, en]) => <option key={k} value={k}>{L(es, en)}</option>)}
-                </select>
+                  onChange={(val) => setEditingLp((cur) => ({ ...cur, data: { ...cur.data, project_type: val } }))}
+                  options={PROJECT_TYPES.map(([k, es, en]) => ({ value: k, label: L(es, en) }))}
+                />
               </Field>
               <Field label={L("Metodología", "Methodology")}>
-                <select
+                <Select
                   value={editingLp.data.methodology_key}
-                  onChange={(e) => setEditingLp((cur) => ({ ...cur, data: { ...cur.data, methodology_key: e.target.value } }))}
-                  style={inputStyle}
-                >
-                  {METHODOLOGIES.map(([k, label]) => <option key={k} value={k}>{label}</option>)}
-                </select>
+                  onChange={(val) => setEditingLp((cur) => ({ ...cur, data: { ...cur.data, methodology_key: val } }))}
+                  options={METHODOLOGIES.map(([k, label]) => ({ value: k, label }))}
+                />
               </Field>
             </div>
             <Field label={L("Contexto de dominio", "Domain context")}>
