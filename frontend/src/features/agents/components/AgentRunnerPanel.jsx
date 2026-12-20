@@ -5,6 +5,9 @@ import { useToast } from "@/core/live";
 import { Btn, Select, inputStyle } from "@/shared/components/Form";
 import { Switch } from "@/shared/components/Shared";
 
+const ANSI_RE = /\x1b\[[0-9;]*[A-Za-z]/g;
+const stripAnsi = (s = "") => String(s).replace(ANSI_RE, "");
+
 const REVIEW_TONE = {
   WORKING: "var(--muted)",
   READY_FOR_REVIEW: "#4C8DFF",
@@ -103,10 +106,10 @@ export default function AgentRunnerPanel() {
     es.onmessage = (e) => {
       try {
         const msg = JSON.parse(e.data);
-        if (msg.event === "agent_run.output" || msg.event === "runner.log") {
+        if (msg.event === "runner.log") {
           setActiveRun((cur) =>
             cur && cur.id === msg.payload?.run_id
-              ? { ...cur, output: [...(cur.output || []), msg.payload.line].slice(-400) }
+              ? { ...cur, output: [...(cur.output || []), stripAnsi(msg.payload.line)].slice(-400) }
               : cur,
           );
         } else if (msg.event === "agent_run.updated" && msg.payload) {
@@ -286,7 +289,7 @@ export default function AgentRunnerPanel() {
             )}
           </div>
           <pre className="mono" style={{ margin: 0, padding: 10, maxHeight: 220, overflowY: "auto", fontSize: 11.5, whiteSpace: "pre-wrap" }}>
-            {(activeRun.output || []).join("\n") || L("Esperando salida…", "Waiting for output…")}
+            {(activeRun.output || []).map(stripAnsi).join("\n") || L("Esperando salida…", "Waiting for output…")}
           </pre>
         </div>
       )}

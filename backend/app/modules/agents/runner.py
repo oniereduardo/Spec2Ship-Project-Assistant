@@ -302,6 +302,7 @@ def start_run(
         "X_ORCH_AGENT": agent,
         "ORCH_PROJECT": project_id,
         "ORCH_RUN_ID": run_id,
+        "NO_COLOR": "1",
     }
     if task_id:
         env["ORCH_TASK_ID"] = str(task_id)
