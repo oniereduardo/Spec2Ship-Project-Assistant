@@ -384,3 +384,30 @@ def test_apim_tls_trust_and_egress_test_require_paired_panel(client, panel, proj
         assert tls_trust.trusted(es.apim_route_id(mid)) is None
     finally:
         srv.close()
+
+
+def test_wso2_discovers_new_api_id_via_anonymous_devportal(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Si el api_id cambió (404) y bearer/basic dan 401, el descubrimiento consulta devportal/v3/apis en anónimo."""
+    from app.modules.integrations import openapi_sync as oas
+
+    def fake_req(url: str, *, method="GET", headers=None, data=None, verify=True, route_id=None):
+        hdrs = headers or {}
+        if "/apis/old-id/swagger" in url:
+            return (401 if hdrs.get("Authorization") else 404), b"{}"
+        if "/api/am/devportal/v3/apis?limit=50" in url:
+            if hdrs.get("Authorization"):
+                return 401, b"{}"
+            return 200, json.dumps({"list": [{"id": "new-id", "name": "Demo API"}]}).encode()
+        if "/apis/new-id/swagger" in url and not hdrs.get("Authorization"):
+            return 200, json.dumps(MINI_SPEC).encode()
+        return 401, b"{}"
+
+    monkeypatch.setattr(oas, "_request", fake_req)
+    cfg = {
+        "source": {"kind": "wso2", "verify_tls": False},
+        "wso2": {"am_url": "https://am.demo.test", "api_id": "old-id", "environment": "Default"},
+    }
+    log: list[str] = []
+    spec = oas._fetch_wso2(cfg, "cid-test", False, log, route_id="apim:cid-test")
+    assert spec["info"]["title"] == "Egress Demo API"
+    assert any("new-id" in line for line in log)

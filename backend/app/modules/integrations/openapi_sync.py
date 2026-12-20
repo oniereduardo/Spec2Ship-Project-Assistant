@@ -326,7 +326,8 @@ def _fetch_wso2(cfg: dict, cid: str, allow_dcr: bool, log: list[str], *, route_i
     # Descubrimiento: las APIs que el usuario puede ver (útil si el id cambió al publicar una versión nueva)
     auths = [("bearer", {"Authorization": f"Bearer {t}"}) for t in tokens[:1]] + ([("basic", {"Authorization": basic})] if basic else [])
     for prefix in ("devportal/v3", "publisher/v4", "publisher/v3"):
-        for label, h in auths:
+        prefix_auths = [*auths, ("anónimo", {})] if prefix.startswith("devportal/") else auths
+        for label, h in prefix_auths:
             try:
                 status, body = _request(f"{am}/api/am/{prefix}/apis?limit=50", headers=h, verify=verify, route_id=route_id)
             except OpenApiError:
