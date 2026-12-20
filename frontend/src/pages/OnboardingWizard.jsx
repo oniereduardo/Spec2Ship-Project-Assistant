@@ -15,6 +15,7 @@ import Markdown from '@/shared/components/Markdown'
 import ConnectorModal from '@/features/integrations/components/ConnectorModal'
 import { AgentModal, HookPreviewModal } from '@/features/agents/components/AgentModals'
 import { AGENT_PRESETS, AgentAvatar, DeliveryBadge, IntegrationItem, ProjectIcon, StackBadges } from '@/shared/components/Shared'
+import { Select } from '@/shared/components/Form'
 import LogicalProjectsStep from '@/features/onboarding/steps/LogicalProjectsStep'
 import RepoLinkStep, { hasUnlinkedSelectedRepos } from '@/features/onboarding/steps/RepoLinkStep'
 import ImportMcpsStep from '@/features/onboarding/steps/ImportMcpsStep'
@@ -348,6 +349,7 @@ export default function Onboarding({
   ]);
   const [repoLinks, setRepoLinks] = useState({});
   const [selectedMcps, setSelectedMcps] = useState([]);
+  const [rulesMode, setRulesMode] = useState("import"); // "import" | "pack"
   const [selectedRules, setSelectedRules] = useState([]);
   const [selectedSkills, setSelectedSkills] = useState([]);
   const [autoconfigAgents, setAutoconfigAgents] = useState(null);
@@ -741,29 +743,31 @@ export default function Onboarding({
         } catch { /* */ }
       }
       let importedSkillCount = 0;
-      for (const sk of selectedSkills) {
-        try {
-          await api.post("/api/skills/import-local", {
-            source_kind: sk.source_kind,
-            source_id: sk.source_id,
-            slugs: [sk.slug],
-          });
-          importedSkillCount += 1;
-        } catch { /* */ }
-      }
       let importedRuleCount = 0;
-      if (selectedRules.length) {
-        try {
-          const rr = await api.post("/api/rules/import-local", {
-            items: selectedRules.map((r) => ({ path: r.path, scope: r.scope, project_id: r.project_id || "" })),
-          });
-          importedRuleCount = (rr?.imported || []).length;
-        } catch { /* */ }
+      if (rulesMode === "import") {
+        for (const sk of selectedSkills) {
+          try {
+            await api.post("/api/skills/import-local", {
+              source_kind: sk.source_kind,
+              source_id: sk.source_id,
+              slugs: [sk.slug],
+            });
+            importedSkillCount += 1;
+          } catch { /* */ }
+        }
+        if (selectedRules.length) {
+          try {
+            const rr = await api.post("/api/rules/import-local", {
+              items: selectedRules.map((r) => ({ path: r.path, scope: r.scope, project_id: r.project_id || "" })),
+            });
+            importedRuleCount = (rr?.imported || []).length;
+          } catch { /* */ }
+        }
       }
       setImportSummary({ mcps: importedMcpCount, skills: importedSkillCount, rules: importedRuleCount });
 
-      // 5. Paquete de reglas de partida
-      if (selectedPack && selectedPack !== "empty") {
+      // 5. Paquete de reglas de partida (solo si el usuario eligió reglas de partida)
+      if (rulesMode === "pack" && selectedPack && selectedPack !== "empty") {
         pushStep(
           L(
             `Aplicando paquete de reglas «${packName(curPack) || selectedPack}»…`,
@@ -2031,33 +2035,97 @@ export default function Onboarding({
               />
 
               <div
+                role="radiogroup"
+                aria-label={L("Origen de guías y reglas", "Guides and rules source")}
                 style={{
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 10,
-                  flexWrap: "wrap",
+                  display: "inline-flex",
+                  padding: 3,
+                  borderRadius: 9,
+                  background: "var(--elev)",
+                  gap: 2,
+                  alignSelf: "flex-start",
                 }}
               >
-                <span style={{ fontSize: 12, color: "var(--muted)" }}>
-                  {L("Dónde aplicarlas", "Where to apply")}
-                </span>
-                <div
-                  role="radiogroup"
-                  style={{
-                    display: "flex",
-                    padding: 3,
-                    borderRadius: 8,
-                    background: "var(--elev)",
-                    gap: 2,
-                  }}
-                >
-                  {[
-                    ["all", L("Para todos los proyectos", "For all projects")],
-                    [
-                      "project",
-                      L("Solo para un proyecto", "Single project only"),
-                    ],
-                  ].map(([v, l]) => (
+                {[
+                  ["import", L("Importar desde agentes y proyectos", "Import from agents & projects")],
+                  ["pack", L("Usar reglas de partida", "Use starter rule packs")],
+                ].map(([v, lbl]) => (
+                  <button
+                    key={v}
+                    type="button"
+                    role="radio"
+                    aria-checked={rulesMode === v}
+                    className={`seg ${rulesMode === v ? "on" : ""}`}
+                    onClick={() => setRulesMode(v)}
+                    style={{
+                      padding: "6px 12px",
+                      borderRadius: 7,
+                      fontSize: 12.5,
+                      fontWeight: rulesMode === v ? 600 : 400,
+                      color: rulesMode === v ? "var(--fg)" : "var(--muted)",
+                    }}
+                  >
+                    {lbl}
+                  </button>
+                ))}
+              </div>
+
+              {rulesMode === "import" ? (
+                <ImportRulesSkillsStep
+                  repoPaths={chosen.map((r) => r.path)}
+                  selectedRules={selectedRules}
+                  setSelectedRules={setSelectedRules}
+                  selectedSkills={selectedSkills}
+                  setSelectedSkills={setSelectedSkills}
+                  fallbackPackUI={
+                    <button
+                      type="button"
+                      className="hv"
+                      onClick={() => setRulesMode("pack")}
+                      style={{
+                        alignSelf: "flex-start",
+                        padding: "7px 14px",
+                        borderRadius: 8,
+                        border: "1px solid var(--acc)",
+                        background: "rgba(124,124,240,.12)",
+                        fontSize: 12.5,
+                        fontWeight: 500,
+                      }}
+                    >
+                      {L("Elegir un paquete de reglas de partida", "Choose a starter rules pack")}
+                    </button>
+                  }
+                />
+              ) : (
+                <>
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 10,
+                      flexWrap: "wrap",
+                    }}
+                  >
+                    <span style={{ fontSize: 12, color: "var(--muted)" }}>
+                      {L("Dónde aplicarlas", "Where to apply")}
+                    </span>
+                    <div
+                      role="radiogroup"
+                      style={{
+                        display: "flex",
+                        padding: 3,
+                        borderRadius: 8,
+                        background: "var(--elev)",
+                        gap: 2,
+                      }}
+                    >
+                      {[
+                        ["all", L("Para todos los proyectos", "For all projects")],
+                        [
+                          "project",
+                          L("Solo para un proyecto", "Single project only"),
+                        ],
+                      ].map(([v, l]) => (
                     <button
                       key={v}
                       type="button"
@@ -2077,23 +2145,15 @@ export default function Onboarding({
                   ))}
                 </div>
                 {ruleScope === "project" && (
-                  <select
+                  <Select
                     value={ruleProject}
-                    onChange={(e) => setRuleProject(e.target.value)}
-                    style={{
-                      padding: "6px 10px",
-                      borderRadius: 7,
-                      border: "1px solid var(--line)",
-                      background: "var(--bg)",
-                      fontSize: 12.5,
-                    }}
-                  >
-                    {projects.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={(val) => setRuleProject(val)}
+                    options={[
+                      ...projects.map((p) => ({ value: p.id, label: p.name })),
+                      ...chosen.map((c) => ({ value: c.name, label: c.name })),
+                    ]}
+                    style={{ width: 200, padding: "6px 10px", fontSize: 12.5 }}
+                  />
                 )}
               </div>
 
@@ -2257,13 +2317,8 @@ export default function Onboarding({
                   </div>
                 </div>
               </div>
-              <ImportRulesSkillsStep
-                repoPaths={chosen.map((r) => r.path)}
-                selectedRules={selectedRules}
-                setSelectedRules={setSelectedRules}
-                selectedSkills={selectedSkills}
-                setSelectedSkills={setSelectedSkills}
-              />
+                </>
+              )}
             </>
           )}
 
